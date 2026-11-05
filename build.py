@@ -5,6 +5,10 @@
   python3 build.py fit --force            snap centreline + per-point width to the asphalt on the orthophoto
   python3 build.py fetch-elevation        GUGiK NMT heights -> z in data/centerline.csv + data/elevation.csv
   python3 build.py fit-kerbs              measure each traced kerb's painted width on the orthophoto -> features.json
+  python3 build.py fetch-surroundings     GUGiK terrain + surface models and a wide photo round the track ->
+                                          data/surroundings.json (distant ground, trees, buildings)
+  python3 build.py ai-line REPLAY         the fastest lap of an AC replay -> data/ai_line.csv (+ ai_pit_lane.csv),
+                                          written by `mod` as ai/fast_lane.ai and ai/pit_lane.ai
   python3 build.py validate               build geometry, validate, write build/mesh.json + build/preview.svg
   python3 build.py mod                    write mod folder (models.ini, surfaces.ini, ui_track.json)
   python3 build.py fbx                    validate + Blender headless -> build/fbx/<folder>.fbx + the track's .kn5
@@ -39,25 +43,44 @@ ORTHO_WMS = "https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WMS/HighResolu
 NMT = "https://services.gugik.gov.pl/nmt/?request=GetHByPointList&list="
 ELEVATION = os.path.join(ROOT, "data", "elevation.csv")
 FEATURES = os.path.join(ROOT, "data", "features.json")
+SURROUNDINGS = os.path.join(ROOT, "data", "surroundings.json")
+AI_LINE = os.path.join(ROOT, "data", "ai_line.csv")  # the racing line (build.py ai-line <replay>)
+AI_PIT = os.path.join(ROOT, "data", "ai_pit_lane.csv")  # the pit lane line, entry -> paddock -> exit
+# GUGiK elevation models over WCS 2.0 (EPSG:2180, x = easting, y = northing): (url, coverage, native cell [m])
+DTM_WCS = ("https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMT/GRID1/WCS/DigitalTerrainModel", "DTM_PL-EVRF2007-NH", 1.0)
+DSM_WCS = ("https://mapy.geoportal.gov.pl/wss/service/PZGIK/NMPT/GRID1/WCS/DigitalSurfaceModel", "DSM_PL-EVRF2007-NH", 0.5)
 EARTH_R = 6371008.8
 
 # OSM ways A, B. A[0]->A[1] is a 27 m chord duplicating B's last 38 m arc, so the loop is A[1:] + B[1:]
 # (B ends on A[1]). The two short raceway ways nearby (558923497, 558923506) look like shortcuts - not used.
 OSM_WAYS = (378990687, 558923489)
 
-SURFACES = [  # values as on Kunos' magione (its TARMAC, KERB, CONCRETE, PEN-GRS); tune further after test drives
-    dict(KEY="ROAD", FRICTION=0.99, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
+# Kunos' magione (its TARMAC 0.97-1.0, KERB, CONCRETE, PEN-GRS) as the start. Lap times on a GX270 kart (Sodi RT10
+# GX270 mod, ad_sodi_rt10 - the track's rental karts are Caroli Stinger / Hammerhead, Rimo, Sodi GT4R, all Honda
+# GX270 ~10 HP, kartodrom-gostyn.pl/gokarty; record 50.434 s): at 0.99 the project author, by his own word a slow
+# driver, did 50.08 s on his 4th lap (2026-11-05) -> 0.95: 51.05 s, still too much grip to his feel (rental karts
+# on hard, worn tyres slide) -> 0.91: best 51.04 s, typical laps ~0.8 s slower, still too planted to his feel ->
+# tarmac and pit lane 0.87, kerbs and pours keeping their gap (its first drive, 68-72 s laps, was spoilt by a 25 deg
+# onboard FOV tried at the same time - the FOV, not the grip, was what felt wrong)
+SURFACES = [
+    dict(KEY="ROAD", FRICTION=0.87, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
          VIBRATION_GAIN=0, VIBRATION_LENGTH=0),
     # striped kerbs: the 5 cm hump is in the geometry now, so only a light rumble on top (+ the kerb sound, wheel kick)
-    dict(KEY="KERB", FRICTION=0.92, DAMPING=0, WAV="kerb.wav", WAV_PITCH=1.3, FF_EFFECT=1, DIRT_ADDITIVE=0,
+    dict(KEY="KERB", FRICTION=0.81, DAMPING=0, WAV="kerb.wav", WAV_PITCH=1.3, FF_EFFECT=1, DIRT_ADDITIVE=0,
          IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0, VIBRATION_GAIN=0.2, VIBRATION_LENGTH=1.0),
     # concrete pours (red / blue and grey) beside the asphalt: painted concrete, rumbles much less (project author)
-    dict(KEY="APRON", FRICTION=0.90, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
+    dict(KEY="APRON", FRICTION=0.79, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
          VIBRATION_GAIN=0.1, VIBRATION_LENGTH=0.5),
+    # the paddock and its lanes (1PIT): asphalt like the track, but pit lane (entry west, exit east, project author).
+    # Not valid track: the exit joins the track ~40 m before the line (Kunos' pit exits are after it), so the first
+    # crossing from the boxes made a 20 s "lap" the session's best; a lap through the paddock is now a cut
+    dict(KEY="PIT", FRICTION=0.87, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=0, IS_PITLANE=1, SIN_HEIGHT=0,
+         SIN_LENGTH=0, VIBRATION_GAIN=0, VIBRATION_LENGTH=0),
     dict(KEY="GRASS", FRICTION=0.6, DAMPING=0, WAV="grass.wav", DIRT_ADDITIVE=1, IS_VALID_TRACK=0, SIN_HEIGHT=0.03,
          SIN_LENGTH=0.5, VIBRATION_GAIN=0.2, VIBRATION_LENGTH=0.6),
-    dict(KEY="WALL", FRICTION=0.3, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=0, SIN_HEIGHT=0, SIN_LENGTH=0,
-         VIBRATION_GAIN=0, VIBRATION_LENGTH=0),
+    # no WALL here: it is AC's built-in collision surface (Kunos tracks and system/data/surfaces.ini don't define
+    # it). Defined as a surface, 1WALL / 2WALL became ground: karts drove through the tyre walls and up the low ones
+    # (first drive, 2026-11-05)
 ]
 
 
@@ -148,14 +171,19 @@ def fetch_elevation(cfg):
     print(f"z written to {len(rows)} centreline points, {len(grid)} terrain points -> {ELEVATION}")
 
 
+FEATURES_MULTILINE = {"painted_lines", "painted_cross", "barriers", "kerbs", "extra_asphalt", "stands", "trees",
+                      "tyre_groups"}
+
+
 def write_features(feats):
-    """features.json with one item per line, so hand edits and git diffs stay readable."""
+    """features.json with one item per line for the long lists (FEATURES_MULTILINE), the short ones on one line, as
+    the file is laid out - so hand edits and git diffs stay readable."""
     lines = ["{"]
     keys = list(feats)
     for n, key in enumerate(keys):
         comma = "," if n < len(keys) - 1 else ""
         value = feats[key]
-        if isinstance(value, list) and value and isinstance(value[0], dict):
+        if key in FEATURES_MULTILINE and isinstance(value, list) and value:
             items = [json.dumps(item, ensure_ascii=False) for item in value]
             lines.append(f'  "{key}": [\n    ' + ",\n    ".join(items) + f"\n  ]{comma}")
         else:
@@ -274,6 +302,414 @@ def fetch_ortho(cfg):
     _fetch_wms(cfg, near, min(cfg["ortho_near_px_per_m"], 4096 / span), "ortho_near")  # one 4096 texture
 
 
+def _fetch_wcs(service, bbox, cell, name, tile=400):
+    """A GUGiK elevation model (DTM_WCS / DSM_WCS) over bbox = (e0, n0, e1, n1) in EPSG:2180 (multiples of `cell`),
+    resampled by the server to `cell` m (SCALEFACTOR) and fetched in tiles of `tile` m (the reply is a multipart
+    message holding an ESRI ASCII grid). -> (heights as array('f'), row-major from the south-west corner, NaN where
+    the model has no data; columns; rows). Cached as build/cache/<name>.bin + .json: the same request isn't repeated."""
+    from array import array
+    url, coverage, native = service
+    e0, n0, e1, n1 = bbox
+    nx, ny = round((e1 - e0) / cell), round((n1 - n0) / cell)
+    key = {"coverage": coverage, "bbox": list(bbox), "cell": cell}
+    meta_path, bin_path = os.path.join(CACHE, name + ".json"), os.path.join(CACHE, name + ".bin")
+    if os.path.exists(meta_path) and os.path.exists(bin_path):
+        with open(meta_path) as f:
+            if json.load(f).get("key") == key:
+                grid = array("f")
+                with open(bin_path, "rb") as f:
+                    grid.frombytes(f.read())
+                return grid, nx, ny
+    grid = array("f", [math.nan]) * (nx * ny)
+    step = round(tile / cell)
+    tiles = [(ti, tj) for tj in range(0, ny, step) for ti in range(0, nx, step)]
+    for k, (ti, tj) in enumerate(tiles):
+        w, h = min(step, nx - ti), min(step, ny - tj)
+        te, tn = e0 + ti * cell, n0 + tj * cell
+        query = (f"?SERVICE=WCS&VERSION=2.0.1&REQUEST=GetCoverage&COVERAGEID={coverage}&FORMAT=image/x-aaigrid"
+                 f"&SUBSET=x({te:.0f},{te + w * cell:.0f})&SUBSET=y({tn:.0f},{tn + h * cell:.0f})"
+                 f"&SCALEFACTOR={native / cell}")
+        for attempt in range(3):
+            try:
+                data = fetch(url + query, timeout=300)
+                break
+            except OSError as e:
+                if attempt == 2:
+                    raise
+                print(f"  {name}: {e}, retrying")
+        at = data.find(b"ncols")
+        if at < 0:
+            sys.exit(f"{name}: no grid in the WCS reply: {data[:300]!r}")
+        lines = data[at:].split(b"\n--wcs")[0].decode().splitlines()
+        hdr, r0 = {}, 0
+        while lines[r0].split() and lines[r0].split()[0][0].isalpha():
+            k_, v_ = lines[r0].split()[:2]
+            hdr[k_.lower()] = float(v_)
+            r0 += 1
+        if (int(hdr["ncols"]), int(hdr["nrows"])) != (w, h) or abs(hdr["xllcorner"] - te) > 0.01:
+            sys.exit(f"{name}: asked for {w} x {h} cells at {te}, got {hdr}")
+        nodata = hdr.get("nodata_value", -9999.0)
+        rows = [line.split() for line in lines[r0:] if line.strip()][:h]
+        for r, row in enumerate(rows):  # first row = north
+            base = (tj + h - 1 - r) * nx + ti
+            for c, v in enumerate(row[:w]):
+                z = float(v)
+                grid[base + c] = math.nan if z == nodata or z < -100 else z
+        print(f"  {name} {k + 1}/{len(tiles)}", end="\r")
+    print()
+    os.makedirs(CACHE, exist_ok=True)
+    with open(bin_path, "wb") as f:
+        grid.tofile(f)
+    with open(meta_path, "w") as f:
+        json.dump({"key": key, "columns": nx, "rows": ny, "fetched": date.today().isoformat(),
+                   "source": f"Geoportal.gov.pl / GUGiK, {coverage} (WCS)"}, f, indent=1)
+    return grid, nx, ny
+
+
+def _outline(cells):
+    """Outer boundary of a 4-connected set of grid cells (i, j) as a counter-clockwise loop of cell corners."""
+    nxt = {}
+    for i, j in cells:  # each side facing outside, directed with the cell on its left
+        for (a, b), (di, dj) in ((((i, j), (i + 1, j)), (0, -1)), (((i + 1, j), (i + 1, j + 1)), (1, 0)),
+                                 (((i + 1, j + 1), (i, j + 1)), (0, 1)), (((i, j + 1), (i, j)), (-1, 0))):
+            if (i + di, j + dj) not in cells:
+                nxt.setdefault(a, []).append(b)
+    loops = []
+    while nxt:
+        start = min(nxt)
+        loop, p = [start], start
+        while True:
+            q = nxt[p].pop()
+            if not nxt[p]:
+                del nxt[p]
+            if q == start:
+                break
+            loop.append(q)
+            p = q
+            if p not in nxt:
+                break
+        loops.append(loop)
+    return max(loops, key=len)
+
+
+def _simplify(loop, tol):
+    """Douglas-Peucker on a closed loop (split at the two points farthest apart)."""
+    def dp(pts):
+        if len(pts) < 3:
+            return pts
+        (ax, ay), (bx, by) = pts[0], pts[-1]
+        L = math.hypot(bx - ax, by - ay) or 1e-9
+        k, dmax = 0, -1.0
+        for m in range(1, len(pts) - 1):
+            d = abs((bx - ax) * (ay - pts[m][1]) - (ax - pts[m][0]) * (by - ay)) / L
+            if d > dmax:
+                k, dmax = m, d
+        return dp(pts[:k + 1])[:-1] + dp(pts[k:]) if dmax > tol else [pts[0], pts[-1]]
+    a = loop[0]
+    b = max(range(len(loop)), key=lambda m: math.dist(a, loop[m]))
+    return dp(loop[:b + 1])[:-1] + dp(loop[b:] + [a])[:-1]
+
+
+def _min_rect(pts):
+    """Smallest-area rectangle round the points (tried at 1 degree steps): 4 corners, counter-clockwise."""
+    best = None
+    for k in range(90):
+        c, s = math.cos(math.radians(k)), math.sin(math.radians(k))
+        us, vs = [x * c + y * s for x, y in pts], [-x * s + y * c for x, y in pts]
+        area = (max(us) - min(us)) * (max(vs) - min(vs))
+        if best is None or area < best[0]:
+            best = (area, c, s, min(us), max(us), min(vs), max(vs))
+    _, c, s, u0, u1, v0, v1 = best
+    return [(u * c - v * s, u * s + v * c) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+
+
+def fetch_surroundings(cfg):
+    """The land round the track out to surroundings_m: a wide orthophoto (build/cache/ortho_far) and the GUGiK
+    terrain and surface models at 2 m (WCS) -> data/surroundings.json: the ground on a surroundings_cell_m grid,
+    trees and buildings, all found in the surface model minus the terrain (CHM).
+
+    A cell over 2.5 m is part of a building where the surface model is planar round it (plane fit over the raised
+    cells of its 3 x 3 window, RMS residual <= 0.6 m: roof faces) and the photo isn't green there, else a crown;
+    cells at a blob's edge (too few raised neighbours to fit) take their neighbours' majority. Buildings: blobs of
+    building cells (>= 20 m2, >= 3 m wide, not 30 % green on the photo, not a triangle once simplified: those are
+    crowns that came out smooth), outline simplified to ~1 m, height = median CHM; inside the terrain only those clear of
+    the track (15 m from the centreline) and of the buildings in features.json. Trees: only outside the terrain (its
+    trees are in features.json), tops = highest crown cells at least 4 m apart, crown radius from the crown cells
+    nearest each top (at least 0.3 x the height), height = CHM at the top."""
+    from array import array
+    with open(os.path.join(CACHE, "ortho.json")) as f:
+        near = json.load(f)
+    R, cell, coarse = cfg["surroundings_m"], 2.0, cfg["surroundings_cell_m"]
+    cx, cy = (near["x0"] + near["x1"]) / 2, (near["y0"] + near["y1"]) / 2
+    ext = (round(cx - R, -1), round(cy - R, -1), round(cx + R, -1), round(cy + R, -1))
+    far_meta = os.path.join(CACHE, "ortho_far.json")
+    if not os.path.exists(far_meta) or [json.load(open(far_meta))[k] for k in ("x0", "y0", "x1", "y1")] != list(ext):
+        span = max(ext[2] - ext[0], ext[3] - ext[1]) * 1.03 + 2  # + the 1.6 deg turn of the 2180 grid
+        _fetch_wms(cfg, ext, 4096 / span, "ortho_far")
+    photo = fit.Ortho(os.path.join(CACHE, "ortho_far.bmp"), far_meta)
+    pl = lambda x, y: to_pl1992(*to_latlon(cfg, x, y))  # (N, E)
+    (na, ea), (nb, eb), (nc, ec) = pl(ext[0], ext[1]), pl(ext[2], ext[1]), pl(ext[0], ext[3])
+    sx, sy = ext[2] - ext[0], ext[3] - ext[1]
+
+    def to_ne(x, y):  # affine over the extent: ~0.4 m off at the far corner, fine for scenery
+        tx, ty = (x - ext[0]) / sx, (y - ext[1]) / sy
+        return na + tx * (nb - na) + ty * (nc - na), ea + tx * (eb - ea) + ty * (ec - ea)
+    corners = [pl(x, y) for x in (ext[0], ext[2]) for y in (ext[1], ext[3])]
+    bbox = (math.floor((min(c[1] for c in corners) - 10) / cell) * cell, math.floor((min(c[0] for c in corners) - 10) / cell) * cell,
+            math.ceil((max(c[1] for c in corners) + 10) / cell) * cell, math.ceil((max(c[0] for c in corners) + 10) / cell) * cell)
+    dtm, gx, gy = _fetch_wcs(DTM_WCS, bbox, cell, "dtm_far")
+    dsm, _, _ = _fetch_wcs(DSM_WCS, bbox, cell, "dsm_far")
+
+    def sample(g, x, y):  # bilinear between cell centres; NaN where the model has a hole
+        n, e = to_ne(x, y)
+        fi, fj = (e - bbox[0]) / cell - 0.5, (n - bbox[1]) / cell - 0.5
+        i, j = min(max(int(fi), 0), gx - 2), min(max(int(fj), 0), gy - 2)
+        a, b = fi - i, fj - j
+        k = j * gx + i
+        return ((g[k] * (1 - a) + g[k + 1] * a) * (1 - b) + (g[k + gx] * (1 - a) + g[k + gx + 1] * a) * b)
+
+    # local 2 m cells over the extent
+    nx, ny = round(sx / cell), round(sy / cell)
+    xs = [ext[0] + (i + 0.5) * cell for i in range(nx)]
+    ys = [ext[1] + (j + 0.5) * cell for j in range(ny)]
+    G = array("f", (sample(dtm, x, y) for y in ys for x in xs))
+    S = array("f", (sample(dsm, x, y) for y in ys for x in xs))
+    chm = [s - g if s == s and g == g else 0.0 for s, g in zip(S, G)]
+    high = bytearray(1 if h > 2.5 else 0 for h in chm)
+    print(f"surroundings {nx} x {ny} cells, {sum(high)} raised")
+
+    _, pts = trackgen.load(TRACK_JSON, CENTERLINE)
+    feats = trackgen.load_features(FEATURES) or {}
+    inside = lambda x, y: near["x0"] <= x <= near["x1"] and near["y0"] <= y <= near["y1"]
+    near_track = lambda x, y: min((x - p[0]) ** 2 + (y - p[1]) ** 2 for p in pts[::3]) < 15.0 ** 2
+    modelled = [[(x, y) for x, y in b["footprint"]] for b in feats.get("buildings", [])]
+
+    def residual(i, j):  # plane fit over the raised cells of the 3 x 3 window -> RMS residual, None if < 6 cells
+        obs = [(di, dj, S[(j + dj) * nx + i + di]) for dj in (-1, 0, 1) for di in (-1, 0, 1)
+               if 0 <= i + di < nx and 0 <= j + dj < ny and high[(j + dj) * nx + i + di]]
+        n = len(obs)
+        if n < 6:
+            return None
+        sxx = sum(o[0] * o[0] for o in obs)
+        syy = sum(o[1] * o[1] for o in obs)
+        sxy = sum(o[0] * o[1] for o in obs)
+        sx_ = sum(o[0] for o in obs)
+        sy_ = sum(o[1] for o in obs)
+        sz = sum(o[2] for o in obs)
+        sxz = sum(o[0] * o[2] for o in obs)
+        syz = sum(o[1] * o[2] for o in obs)
+        m = [[n, sx_, sy_, sz], [sx_, sxx, sxy, sxz], [sy_, sxy, syy, syz]]
+        for c in range(3):  # Gauss-Jordan on the 3 x 3 normal equations
+            p = max(range(c, 3), key=lambda r: abs(m[r][c]))
+            if abs(m[p][c]) < 1e-9:
+                return None
+            m[c], m[p] = m[p], m[c]
+            for r in range(3):
+                if r != c:
+                    f_ = m[r][c] / m[c][c]
+                    m[r] = [a - f_ * b for a, b in zip(m[r], m[c])]
+        c0, c1, c2 = (m[r][3] / m[r][r] for r in range(3))
+        return math.sqrt(sum((z - c0 - c1 * di - c2 * dj) ** 2 for di, dj, z in obs) / n)
+
+    VEG, BLD = 1, 2
+    cls = bytearray(nx * ny)
+    for j in range(ny):
+        for i in range(nx):
+            k = j * nx + i
+            if not high[k]:
+                continue
+            rgb = photo.rgb(xs[i], ys[j]) or (0, 0, 0)
+            green = rgb[1] > rgb[0] + 5 and rgb[1] > rgb[2] + 5
+            res = residual(i, j)
+            if green or (res is not None and res > 0.6):
+                cls[k] = VEG
+            elif res is not None:
+                cls[k] = BLD
+    for _ in range(3):  # blob edges: the majority of the classified neighbours
+        fill = {}
+        for k in range(nx * ny):
+            if high[k] and not cls[k]:
+                i, j = k % nx, k // nx
+                votes = [cls[(j + dj) * nx + i + di] for dj in (-1, 0, 1) for di in (-1, 0, 1)
+                         if 0 <= i + di < nx and 0 <= j + dj < ny]
+                v, b = votes.count(VEG), votes.count(BLD)
+                if v or b:
+                    fill[k] = VEG if v > b else BLD
+        for k, c in fill.items():
+            cls[k] = c
+
+    # buildings: 4-connected blobs of building cells
+    buildings, seen = [], bytearray(nx * ny)
+    for k0 in range(nx * ny):
+        if cls[k0] != BLD or seen[k0]:
+            continue
+        blob, stack = [], [k0]
+        seen[k0] = 1
+        while stack:
+            k = stack.pop()
+            blob.append(k)
+            i, j = k % nx, k // nx
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                if 0 <= i + di < nx and 0 <= j + dj < ny:
+                    q = (j + dj) * nx + i + di
+                    if cls[q] == BLD and not seen[q]:
+                        seen[q] = 1
+                        stack.append(q)
+        if len(blob) * cell * cell < 20:
+            continue
+        greens = 0
+        for k in blob:
+            rgb = photo.rgb(xs[k % nx], ys[k // nx]) or (0, 0, 0)
+            greens += rgb[1] > rgb[0] + 5 and rgb[1] > rgb[2] + 5
+        if greens > 0.3 * len(blob):  # a dense crown that came out smooth (willow, poplar): trees after all
+            for k in blob:
+                cls[k] = VEG
+            continue
+        bx = sum(xs[k % nx] for k in blob) / len(blob)
+        by = sum(ys[k // nx] for k in blob) / len(blob)
+        if inside(bx, by) and (near_track(bx, by) or any(trackgen._in_poly((bx, by), fp) for fp in modelled)
+                               or any(min(math.dist((bx, by), q) for q in fp) < 12 for fp in modelled)):
+            continue
+        loop = _outline({(k % nx, k // nx) for k in blob})
+        poly = [(ext[0] + i * cell, ext[1] + j * cell) for i, j in _simplify(loop, 1.0)]
+        rect = _min_rect([(xs[k % nx] + dx, ys[k // nx] + dy) for k in blob
+                          for dx in (-cell / 2, cell / 2) for dy in (-cell / 2, cell / 2)])
+        if min(math.dist(rect[0], rect[1]), math.dist(rect[1], rect[2])) < 3.0 or len(poly) < 4:
+            for k in blob:  # a narrow sliver or a triangle: a row of crowns / a hedge rather than a house
+                cls[k] = VEG
+            continue
+        try:
+            trackgen._triangulate(poly)
+        except ValueError:
+            poly = rect
+        h = sorted(chm[k] for k in blob)[len(blob) // 2]
+        buildings.append({"points": [[round(x, 1), round(y, 1)] for x, y in poly], "height": round(h, 1)})
+
+    # trees outside the terrain: crown tops, highest first, >= 4 m apart
+    cand = sorted((k for k in range(nx * ny) if cls[k] == VEG and chm[k] > 3.0 and not inside(xs[k % nx], ys[k // nx])),
+                  key=lambda k: -chm[k])
+    tops, bucket = [], {}
+    for k in cand:
+        x, y = xs[k % nx], ys[k // nx]
+        key = (int(x // 8), int(y // 8))
+        if any(math.dist((x, y), tops[t][:2]) < 4.0 for di in (-1, 0, 1) for dj in (-1, 0, 1)
+               for t in bucket.get((key[0] + di, key[1] + dj), [])):
+            continue
+        bucket.setdefault(key, []).append(len(tops))
+        tops.append((x, y, chm[k]))
+    area = [0] * len(tops)
+    for k in range(nx * ny):  # each crown cell to the nearest top within 7 m
+        if cls[k] != VEG:
+            continue
+        x, y = xs[k % nx], ys[k // nx]
+        key = (int(x // 8), int(y // 8))
+        near_t = [t for di in (-1, 0, 1) for dj in (-1, 0, 1) for t in bucket.get((key[0] + di, key[1] + dj), [])]
+        if near_t:
+            t = min(near_t, key=lambda t: math.dist((x, y), tops[t][:2]))
+            if math.dist((x, y), tops[t][:2]) < 7.0:
+                area[t] += 1
+    # crown radius from its cells, but at least 0.3 x the height: tops close together share the cells, and a
+    # 15 m tree 3 m across reads as a lollipop
+    trees = [[round(x, 1), round(y, 1), round(min(max(math.sqrt(a * cell * cell / math.pi), 0.3 * min(h, 30.0), 1.5), 8.0), 1),
+              round(min(h, 30.0), 1)] for (x, y, h), a in zip(tops, area)]
+
+    # the ground on the coarse grid (vertices), from the terrain model
+    cn = round(sx / coarse), round(sy / coarse)
+    ground = []
+    for j in range(cn[1] + 1):
+        row = []
+        for i in range(cn[0] + 1):
+            z = sample(dtm, ext[0] + i * coarse, ext[1] + j * coarse)
+            row.append(round(z if z == z else row[-1] if row else 90.0, 2))
+        ground.append(row)
+    out = {"_note": "Surroundings of the track (build.py fetch-surroundings, GUGiK NMT + NMPT 2 m over WCS and the "
+                    f"orthophoto, fetched {date.today()}): ground = terrain heights (m a.s.l., PL-EVRF2007-NH) on a "
+                    "`cell` m grid from the extent's south-west corner (rows south to north); trees [x, y, crown "
+                    "radius, height] outside the terrain extent; buildings = footprint + height (median of the "
+                    "surface model over the ground). Local metres as in centerline.csv.",
+           "extent": list(ext), "cell": coarse, "ground": ground, "trees": trees, "buildings": buildings}
+    with open(SURROUNDINGS, "w", encoding="utf-8") as f:
+        f.write("{\n" + ",\n".join(
+            f'  "{k}": ' + (("[\n    " + ",\n    ".join(json.dumps(v) for v in out[k]) + "\n  ]")
+                            if k in ("ground", "trees", "buildings") else json.dumps(out[k], ensure_ascii=False))
+            for k in out) + "\n}\n")
+    print(f"surroundings: {len(trees)} trees, {len(buildings)} buildings -> {os.path.relpath(SURROUNDINGS, ROOT)}")
+
+
+def _write_csv(path, rows, header, note):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"# {note}\n{header}\n" + "".join(",".join(f"{v:.2f}" for v in r) + "\n" for r in rows))
+
+
+def _read_csv(path):
+    with open(path, encoding="utf-8") as f:
+        return [tuple(map(float, line.split(","))) for line in f if line[0].isdigit() or line[0] == "-"]
+
+
+PIT_SPEED = 8.0  # m/s on the pit lane line (the paddock: walking pace for karts)
+
+
+def ai_line(cfg, replay):
+    """The fastest lap of a replay -> data/ai_line.csv (x, y, z, speed every 1 m from the start line; z = the road,
+    the recorded car position less ai_line.AC_HEIGHT_OFFSET), and the pit lane line -> data/ai_pit_lane.csv: on the
+    track to the pit entry (the yellow lines' lane, half a lane from the edge), up the paddock's west lane, along the
+    aisle between the boxes and out of the exit lane as the replay drove it from the boxes, back onto the racing line."""
+    import ai_line as ai
+    interval, path = ai.read_replay(replay)
+    feats = trackgen.load_features(FEATURES)
+    lap_s, lap = ai.best_lap(path, interval, feats["start_finish"])
+    lap = [(x, y, z - ai.AC_HEIGHT_OFFSET, v) for x, y, z, v in lap]
+    _write_csv(AI_LINE, lap, "x,y,z,speed", f"AI line: the fastest lap ({lap_s:.3f} s) of {os.path.basename(replay)} "
+               f"({date.today()}), every 1 m from the start line; speed m/s")
+    _, pts = trackgen.load(TRACK_JSON, CENTERLINE)
+    geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), feats)
+    road_l = [p[:2] for p in geo["polylines"]["road_l"]]
+    lines = {r["name"]: r["points"] for r in feats.get("road_lines", [])}
+    half = 1.15  # half the 2.3 m pit lane
+    entry = []
+    for p in lines["pit_entry_warning"] + lines["pit_entry"]:
+        k = min(range(len(road_l)), key=lambda i: math.dist(road_l[i], p))
+        d = math.dist(road_l[k], p)
+        if d > 3.0:  # the line has left the track edge (its curve into the paddock lane)
+            break
+        e = road_l[k]
+        entry.append((p[0] + (e[0] - p[0]) * half / (d or 1), p[1] + (e[1] - p[1]) * half / (d or 1)))
+    paint = {p["name"]: p for p in feats.get("paint", [])}
+    west = [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in
+            zip(paint["paddock_exit_west"]["points"], paint["paddock_exit_east"]["points"])]
+    while len(entry) > 2 and math.dist(entry[-1], west[0]) < 3.5:  # no hook back into the west lane's mouth
+        entry.pop()
+    tl, tr, br, bl = paint["paddock_boxes"]["corners"]
+    v = sum(v0 + v1 for v0, v1, what in paint["paddock_boxes"]["bands"] if what != "boxes") / 2  # the aisle's middle
+    aisle = [(tl[0] + v * (bl[0] - tl[0]), tl[1] + v * (bl[1] - tl[1])), (tr[0] + v * (br[0] - tr[0]), tr[1] + v * (br[1] - tr[1]))]
+    # the replay from leaving the boxes (east of the aisle's end) until it is back on the racing line
+    moving = next(k for k in range(1, len(path)) if math.dist(path[k][:2], path[0][:2]) > 0.5)
+    out_ = [p[:2] for p in path[moving:] if p[0] > aisle[1][0] + 0.5]
+    lap_xy = [p[:2] for p in lap]
+    k_join = next(k for k, p in enumerate(out_) if min(math.dist(p, q) for q in lap_xy) < 0.6 and p[1] < 60)
+    line = entry + west + [(west[-1][0] + 2.5, aisle[0][1] - 0.6)] + aisle + out_[:k_join + 1]
+    ground = trackgen.load_ground(ELEVATION)
+    zfn = lambda x, y: min(lap, key=lambda q: (q[0] - x) ** 2 + (q[1] - y) ** 2)[2] if         min((q[0] - x) ** 2 + (q[1] - y) ** 2 for q in lap) < 9 else ground(x, y)
+    pit = [(x, y, zfn(x, y), PIT_SPEED) for x, y in ai.resample([(x, y) for x, y in line], 1.0)]
+    _write_csv(AI_PIT, pit, "x,y,z,speed", "Pit lane line: the yellow-lined lane at the entry, the paddock's west lane, "
+               "the aisle between the boxes, the exit lane as driven in the replay; speed m/s")
+    print(f"ai line: {len(lap)} points, lap {lap_s:.3f} s -> {os.path.relpath(AI_LINE, ROOT)}; pit lane {len(pit)} "
+          f"points -> {os.path.relpath(AI_PIT, ROOT)}")
+
+
+def write_ai(cfg, geo, track):
+    """ai/fast_lane.ai and ai/pit_lane.ai from data/ai_line.csv / ai_pit_lane.csv, when there are any."""
+    import ai_line as ai
+    if not os.path.exists(AI_LINE):
+        return
+    os.makedirs(os.path.join(track, "ai"), exist_ok=True)
+    left = [p[:2] for p in geo["polylines"]["road_l"]]
+    right = [p[:2] for p in geo["polylines"]["road_r"]]
+    n = ai.write_ai(os.path.join(track, "ai", "fast_lane.ai"), _read_csv(AI_LINE), left, right)
+    m = ai.write_ai(os.path.join(track, "ai", "pit_lane.ai"), _read_csv(AI_PIT), closed=False)         if os.path.exists(AI_PIT) else 0
+    print(f"ai -> {n} points fast_lane.ai, {m} pit_lane.ai")
+
+
 def _circular_fill(values):
     """Replace None by linear interpolation between the nearest valid neighbours (closed loop)."""
     n, good = len(values), [i for i, v in enumerate(values) if v is not None]
@@ -346,10 +782,14 @@ def fit_centreline(cfg, force):
 
 def generate(cfg):
     _, pts = trackgen.load(TRACK_JSON, CENTERLINE)
-    photo, near = (json.load(open(os.path.join(CACHE, n + ".json"))) if os.path.exists(os.path.join(CACHE, n + ".json"))
-                   else None for n in ("ortho", "ortho_near"))
+    photo, near, far = (json.load(open(os.path.join(CACHE, n + ".json"))) if os.path.exists(os.path.join(CACHE, n + ".json"))
+                        else None for n in ("ortho", "ortho_near", "ortho_far"))
+    sur = None
+    if os.path.exists(SURROUNDINGS):
+        with open(SURROUNDINGS, encoding="utf-8") as f:
+            sur = json.load(f)
     geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), trackgen.load_features(FEATURES), photo,
-                         near if photo else None)
+                         near if photo else None, sur if photo else None, far if photo else None)
     errors, warnings = trackgen.validate(cfg, pts, geo)
     for w in warnings:
         print("WARN ", w)
@@ -359,7 +799,8 @@ def generate(cfg):
     with open(os.path.join(BUILD, "mesh.json"), "w") as f:
         json.dump({"objects": geo["objects"], "empties": geo["empties"],
                    "photo": os.path.join(CACHE, "ortho.bmp") if photo else None,
-                   "photo_near": os.path.join(CACHE, "ortho_near.bmp") if photo and near else None}, f)
+                   "photo_near": os.path.join(CACHE, "ortho_near.bmp") if photo and near else None,
+                   "photo_far": os.path.join(CACHE, "ortho_far.bmp") if photo and far and sur else None}, f)
     write_preview(geo, os.path.join(BUILD, "preview.svg"))
     if os.path.exists(os.path.join(CACHE, "ortho.json")):
         write_ortho_overlay(geo, pts, os.path.join(BUILD, "ortho_overlay.svg"))
@@ -475,6 +916,7 @@ def write_mod(cfg, geo):
     with open(os.path.join(track, "ui", "ui_track.json"), "w", encoding="utf-8") as f:
         json.dump(ui, f, ensure_ascii=False, indent=2)
     write_outline(geo, os.path.join(track, "ui", "outline.png"))
+    write_ai(cfg, geo, track)
     print(f"mod -> {os.path.relpath(track, ROOT)}")
 
 
@@ -557,8 +999,9 @@ def install(cfg):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["import-osm", "fetch-ortho", "fit", "fetch-elevation", "fit-kerbs", "validate", "mod", "fbx", "all",
-                                        "install"])
+    ap.add_argument("command", choices=["import-osm", "fetch-ortho", "fit", "fetch-elevation", "fit-kerbs",
+                                        "fetch-surroundings", "ai-line", "validate", "mod", "fbx", "all", "install"])
+    ap.add_argument("replay", nargs="?", help="ai-line: the .acreplay to take the fastest lap from")
     ap.add_argument("--force", action="store_true", help="import-osm / fit: overwrite data/centerline.csv")
     args = ap.parse_args()
     with open(TRACK_JSON, encoding="utf-8") as f:
@@ -573,6 +1016,10 @@ def main():
         return fetch_elevation(cfg)
     if args.command == "fit-kerbs":
         return fit_kerbs(cfg)
+    if args.command == "fetch-surroundings":
+        return fetch_surroundings(cfg)
+    if args.command == "ai-line":
+        return ai_line(cfg, args.replay or sys.exit("ai-line needs the replay file"))
     if args.command == "install":
         return install(cfg)
     geo = generate(cfg)

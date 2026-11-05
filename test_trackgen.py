@@ -56,11 +56,11 @@ assert not any(trackgen._in_poly((sum(pv[i][0] for i in f) / 3, sum(pv[i][1] for
                for f in pf)
 
 # kerb styles: each lands in its own object (physics), kerb UVs run 0 -> 1 across the kerb, unknown style = error
-for style, name in (("apron", "1APRON"), ("concrete", "2APRON"), ("stripes", "1KERB")):
+for style, name in (("apron", "1APRON"), ("concrete", "2APRON"), ("apron_red", "3APRON"), ("stripes", "1KERB")):
     feats["kerbs"][0]["style"] = style
     g3 = trackgen.build(cfg, pts, None, feats)
     objs = {o["name"]: o for o in g3["objects"]}
-    assert name in objs and not ({"1KERB", "1APRON", "2APRON"} - {name}) & set(objs), sorted(objs)
+    assert name in objs and not ({"1KERB", "1APRON", "2APRON", "3APRON"} - {name}) & set(objs), sorted(objs)
     us = sorted({round(u, 6) for u, _ in objs[name]["uvs"]})
     assert us[0] == 0.0 and us[-1] == 1.0, us
     road_z = max(v[2] for v in objs["1ROAD"]["verts"])  # flat test track: road at z = 0
@@ -155,6 +155,78 @@ assert count(g5, {"1GRASS", "2GRASS"}) == count(g6, {"1GRASS", "2GRASS", "3GRASS
 mats = {o["name"]: o["material"] for o in g6["objects"]}
 assert mats["1GRASS"] == mats["2GRASS"] == "ortho_near" and mats["3GRASS"] == "ortho", mats
 assert all(-1e-9 <= c <= 1 + 1e-9 for o in g6["objects"] if o["material"].startswith("ortho") for uv in o["uvs"] for c in uv)
+
+# surroundings: a coarse ground ring round the terrain (no cell inside it, its inner edge on the terrain's edge at
+# the terrain's height), buildings with walls facing out and a roof on top, trees two-planed far out; all scenery
+sur = {"extent": [-400.0, -400.0, 400.0, 400.0], "cell": 40.0, "ground": [[5.0] * 21 for _ in range(21)],
+       "buildings": [{"points": [[300, 0], [310, 0], [310, 8], [300, 8]], "height": 6.0}],
+       "trees": [[250.0, 50.0, 3.0, 10.0], [100.0 + 0, -380.0, 3.0, 10.0]]}
+g7 = trackgen.build(cfg, pts, None, feats, far_photo, near_photo, sur, {"x0": -400, "y0": -400, "x1": 400, "y1": 400})
+far = {o["name"]: o for o in g7["objects"] if o["name"].startswith("FAR_")}
+walls = [o for n, o in far.items() if n.startswith("FAR_WALLS_")]
+assert len(walls) == 1 and walls[0]["material"].startswith("far_wall_"), set(far)
+assert {"FAR_GROUND", "FAR_ROOFS", "FAR_TREES"} <= set(far), set(far)
+fg = far["FAR_GROUND"]
+assert not any(all(-200 < fg["verts"][i][0] < 200 and -200 < fg["verts"][i][1] < 200 for i in f) for f in fg["faces"])
+assert any(abs(v[0] + 200) < 1e-9 for v in fg["verts"]) and max(v[2] for v in fg["verts"]) == 5.0
+walls = walls[0]
+assert all(trackgen._normal(walls["verts"], f)[0] * (walls["verts"][f[0]][0] - 305) + trackgen._normal(walls["verts"], f)[1]
+           * (walls["verts"][f[0]][1] - 4) > 0 for f in walls["faces"]), "walls face out"
+assert all(abs(v[2] - 11.0) < 1e-9 for v in far["FAR_ROOFS"]["verts"]) and far["FAR_ROOFS"]["material"] == "ortho_far"
+assert len(far["FAR_TREES"]["faces"]) == 2 * 4 + 2 * 2  # near tree four planes, far one two (double-sided)
+assert next(o for o in g7["objects"] if o["name"] == "2WALL")["material"] == "collider"
+assert trackgen.validate(cfg, pts, g7)[0] == trackgen.validate(cfg, pts, g6)[0]  # nothing new to complain about
+# on sloping ground the trees and buildings stand on it (feet just below, not floating)
+slope = dict(sur, ground=[[0.05 * (i + 2 * j) for i in range(21)] for j in range(21)])
+far_h = lambda x, y: 0.05 * ((x + 400) / 40 + 2 * (y + 400) / 40)
+g9 = {o["name"]: o for o in trackgen.build(cfg, pts, None, feats, far_photo, near_photo, slope, None)["objects"]}
+for name, (x, y) in (("FAR_TREES", (250.0, 50.0)), ("FAR_WALLS_0", (300.0, 0.0))):
+    feet = min(v[2] for v in g9[name]["verts"] if abs(v[0] - x) < 12 and abs(v[1] - y) < 12)
+    assert -1.5 < feet - far_h(x, y) <= 0, (name, feet, far_h(x, y))
+
+# two-row barriers: side by side ROW_GAP_M apart (symmetric), or a second row of another colour on one side
+two = {**feats, "barriers": [{"name": "d", "rows": 2, "points": [[-R - 10, 0.0], [-R - 15, 0.0]]},
+                             {"name": "r", "rows": 2, "row2": {"side": "left", "tyres": "black"},
+                              "points": [[-R - 10, 10.0], [-R - 15, 10.0]]}]}
+gb = trackgen.build(cfg, pts, None, two)
+assert set(gb["barriers"]) == {"d", "d_row2", "r", "r_row2"}, set(gb["barriers"])
+assert abs(abs(gb["barriers"]["d"][0][1] - gb["barriers"]["d_row2"][0][1]) - trackgen.ROW_GAP_M) < 1e-9
+assert gb["barriers"]["r"][0][1] == 10.0 and abs(gb["barriers"]["r_row2"][0][1] - (10.0 - trackgen.ROW_GAP_M)) < 1e-9
+assert any(o["name"].startswith("TYRES_BLACK") for o in gb["objects"])  # the black second row
+
+# banners: on a fence, facing the track (the face seen from the track side has its normal towards it), lettering
+# unmirrored from the front (u runs left -> right as seen from the track)
+bf = {**feats, "fences": [{"name": "f", "height": 2.0, "points": [[-R - 6, -10.0], [-R - 6, 10.0]]}],
+      "banners": [{"name": "b", "fence": "f", "at_m": 10.0}]}
+bo = next(o for o in trackgen.build(cfg, pts, None, bf)["objects"] if o["name"] == "BANNERS")
+front = bo["faces"][0]
+assert trackgen._normal(bo["verts"], front)[0] > 0, "faces the track (east of the fence)"
+assert abs(max(v[1] for v in bo["verts"]) - min(v[1] for v in bo["verts"]) - trackgen.BANNER_M[0]) < 1e-6
+u_south = [bo["uvs"][i][0] for i in front if bo["verts"][i][1] < 0]
+assert all(u == 0.0 for u in u_south), "seen from the east, left = south: u = 0 there"
+
+# a marshals' tent: four legs, canopy between eave and peak above the ground, collision round it
+gt = trackgen.build(cfg, pts, None, {**feats, "tents": [{"name": "t", "at": [0.0, 0.0], "size": 2.0}]})
+tc = next(o for o in gt["objects"] if o["name"] == "TENTS")
+zs = [v[2] for v in tc["verts"]]
+assert abs(max(zs) - min(zs) - (trackgen.TENT["peak"] - trackgen.TENT["eave"] + trackgen.TENT["valance"])) < 1e-6
+assert abs(min(zs) - (trackgen.TENT["eave"] - trackgen.TENT["valance"])) < 0.1  # on the (flat) ground
+assert all(abs(abs(v[0]) - 1.0) < 1e-6 or (v[0], v[1]) == (0.0, 0.0) for v in tc["verts"]), "canopy 2 m square"
+assert len(next(o for o in gt["objects"] if o["name"] == "1WALL")["faces"]) >     len(next(o for o in trackgen.build(cfg, pts, None, feats)["objects"] if o["name"] == "1WALL")["faces"])
+
+# a low barrier (one tyre lying flat) still collides WALL_MIN_M high; WALL is not a surface (AC's built-in walls)
+gl = trackgen.build(cfg, pts, None, {**feats, "barriers": [{"name": "low", "height": 0.25, "points": [[-R - 10, 0.0], [-R - 15, 0.0]]}]})
+w1 = next(o for o in gl["objects"] if o["name"] == "1WALL")
+assert max(v[2] for v in w1["verts"] if v[0] < -R - 9) >= trackgen.WALL_MIN_M - 0.1
+import build  # noqa: E402
+assert "WALL" not in {s["KEY"] for s in build.SURFACES}
+
+# loose tyres: one stack and one collision box per point
+g8 = trackgen.build(cfg, pts, None, {**feats, "tyre_groups": [{"name": "t", "tyres": "black", "height": 0.4,
+                                                               "points": [[0.0, 0.0], [1.0, 0.0]]}]})
+assert sum(len(o["faces"]) for o in g8["objects"] if o["name"].startswith("TYRES_BLACK")) == 2 * 5 * 8
+assert len(next(o for o in g8["objects"] if o["name"] == "1WALL")["faces"]) == \
+    len(next(o for o in trackgen.build(cfg, pts, None, feats)["objects"] if o["name"] == "1WALL")["faces"]) + 2 * 3
 
 # a broken input (two points far apart) must be flagged
 broken = pts[:8] + [(p[0] + 200, p[1], 0.0, 8.0) for p in pts[8:]]
@@ -284,10 +356,24 @@ tops = [max(v[2] for v in s_[0]) for s_ in stp]
 assert len(stp) == round(1.0 / trackgen.RISER_M) and tops == sorted(tops) and abs(tops[-1] - 1.0) < 1e-9, tops
 assert len(rl) == 2 * (round(5 / 1.5) + 1) + 4
 
-# KN5 writer: a one-quad track + a start dummy round-trips through the layout ksEditor writes; AC axes (x, z, -y),
-# uv (u, -v), winding kept (face normal along the vertex normal), tangent orthogonal to the normal
+# AI spline writer: the layout of Kunos' files (header 7 / n / 0 / 0, n x (x, y, z, distance, index), n x 18 floats,
+# then 0); positions in AC axes come back as ours, the distance runs on along the line
 import struct  # noqa: E402
 import tempfile  # noqa: E402
+import ai_line  # noqa: E402
+ring = [(R * math.cos(a), R * math.sin(a), 0.5, 10.0) for a in (i * math.tau / 100 for i in range(100))]
+with tempfile.TemporaryDirectory() as tmp:
+    ai_line.write_ai(os.path.join(tmp, "f.ai"), ring)
+    blob = open(os.path.join(tmp, "f.ai"), "rb").read()
+    back = ai_line.read_ai(os.path.join(tmp, "f.ai"))
+assert struct.unpack_from("<4i", blob, 0) == (7, 100, 0, 0) and len(blob) == 16 + 100 * 20 + 4 + 100 * 72 + 4
+assert all(math.dist(p[:3], q) < 1e-4 for p, q in zip(ring, back))
+ex = struct.unpack_from("<18f", blob, 16 + 2000 + 4)
+assert abs(ex[0] - 10.0) < 1e-6 and abs(ex[4] - R) / R < 0.01, ex  # speed, radius
+assert abs(sum(struct.unpack_from("<f", blob, 16 + 20 * 99 + 12)) - 2 * math.pi * R * 99 / 100) < 0.1  # distance
+
+# KN5 writer: a one-quad track + a start dummy round-trips through the layout ksEditor writes; AC axes (x, z, -y),
+# uv (u, -v), winding kept (face normal along the vertex normal), tangent orthogonal to the normal
 import kn5  # noqa: E402
 quad = {"objects": [{"name": "1ROAD", "material": "road", "verts": [(0, 0, 1), (4, 0, 1), (4, 4, 1), (0, 4, 1)],
                      "faces": [[0, 1, 2, 3]], "uvs": [(0, 0), (1, 0), (1, 1), (0, 1)]}],

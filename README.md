@@ -2,11 +2,12 @@
 
 Generator moda toru [Kartodrom Gostyń](https://kartodrom-gostyn.pl/) do Assetto Corsa (2014). Geometria powstaje
 z danych, a nie z ręcznie modelowanej siatki. Oś i szerokość toru są zmierzone na ortofotomapie GUGiK, wysokości
-pochodzą z NMT GUGiK, a bandy z opon, tarki i linię startu odrysowano ze zdjęcia. Python liczy siatki, Blender
-uruchamiany z wiersza poleceń eksportuje FBX, a ksEditor (narzędzie z AC) zamienia go na plik toru KN5.
+pochodzą z NMT GUGiK, a bandy z opon, tarki, linię startu, padok i otoczenie toru odrysowano ze zdjęcia. Python liczy
+siatki, Blender uruchamiany z wiersza poleceń robi tekstury, materiały i FBX, a plik toru KN5 zapisuje sam Python
+(`kn5.py`) – ksEditor nie jest potrzebny.
 
-**Status:** kompletny tor gotowy do konwersji. **Nie był jeszcze testowany w grze** – patrz
-[Pierwszy przejazd](#5-pierwszy-przejazd-w-ac). Fizyka nawierzchni ma wartości wyjściowe do strojenia.
+**Status:** kompletny tor z otoczeniem (trybuny, budynki, drzewa, padok), jeżdżony w grze od 4.11.2026 – patrz
+[Pierwszy przejazd](#5-pierwszy-przejazd-w-ac). Fizyka nawierzchni ma wartości jak na torach Kunos, do dalszego strojenia.
 
 | | |
 |---|---|
@@ -25,9 +26,10 @@ uruchamiany z wiersza poleceń eksportuje FBX, a ksEditor (narzędzie z AC) zami
 git clone https://github.com/Emenowicz/ac-gostyn.git
 cd ac-gostyn
 python3 build.py fetch-ortho     # jednorazowo: ortofotomapy (~80 MB, ok. 2,5 min) do tekstury terenu
-python3 build.py all             # walidacja + FBX + pliki moda -> build/
+python3 build.py all             # walidacja + FBX + KN5 + pliki moda -> build/
+py build.py install              # (Windows) kopiuje tor do gry
 ```
-Potem [konwersja w ksEditor](#4-konwersja-w-kseditor-tylko-windows) i [instalacja w AC](#5-pierwszy-przejazd-w-ac).
+Potem [pierwszy przejazd w AC](#5-pierwszy-przejazd-w-ac).
 
 ---
 
@@ -37,7 +39,7 @@ Potem [konwersja w ksEditor](#4-konwersja-w-kseditor-tylko-windows) i [instalacj
 |---|---|---|
 | budowanie toru (Mac lub Windows) | [Python](https://www.python.org/downloads/) 3.9+ | tylko biblioteka standardowa, bez `pip install` |
 | eksport FBX | [Blender](https://www.blender.org/download/) 4.x lub 5.x | testowane na 5.2.2 |
-| konwersja i gra (tylko Windows) | Assetto Corsa ze Steam | ksEditor jest w `assettocorsa\sdk\editor\ksEditor.exe` |
+| gra (tylko Windows) | Assetto Corsa ze Steam | najlepiej z Content Managerem i Custom Shaders Patch; ksEditor (`assettocorsa\sdk\editor\ksEditor.exe`) tylko do podglądu modelu |
 
 Generator szuka Blendera kolejno: w zmiennej `BLENDER`, jako `blender` w `PATH`, w `/Applications/Blender.app` (macOS).
 Na Windowsie najprościej ustawić zmienną (ścieżka zależy od wersji):
@@ -51,17 +53,20 @@ Na Windowsie zamiast `python3` zwykle używa się `py` albo `python`.
 ```
 python3 test_trackgen.py         # szybki test geometrii (bez Blendera, kilka sekund)
 python3 build.py validate        # tylko geometria + walidacja + podglądy
-python3 build.py all             # walidacja + FBX (Blender w tle) + pliki moda
+python3 build.py all             # walidacja + FBX (Blender w tle) + KN5 + pliki moda
+py build.py install              # kopiuje folder toru do gry (gra musi być zamknięta)
 ```
 Bez `fetch-ortho` tor też się zbuduje, ale teren dostanie jednolity kolor zamiast zdjęcia.
 
 Wynik w `build/`:
 ```
-build/fbx/kartodrom_gostyn.fbx            model dla ksEditor
+build/fbx/kartodrom_gostyn.fbx            model (do podglądu w ksEditor)
+build/fbx/kartodrom_gostyn.materials.json materiały (shadery, wartości, tekstury) – z nich kn5.py zapisuje KN5
 build/fbx/texture/*.png                   tekstury (ortho.png / ortho_near.png = ortofotomapy 4096², po ok. 20 MB)
 build/fbx/kartodrom_gostyn.blend          ten sam model do obejrzenia w Blenderze
-build/content/tracks/kartodrom_gostyn/    folder moda: models.ini, data/surfaces.ini, ui/ui_track.json,
-                                          ui/preview.png (widok z lotu ptaka, render Blendera), ui/outline.png (zarys)
+build/content/tracks/kartodrom_gostyn/    folder moda: kartodrom_gostyn.kn5, models.ini, data/surfaces.ini,
+                                          ui/ui_track.json, ui/preview.png (widok z lotu ptaka, render Blendera),
+                                          ui/outline.png (zarys)
 build/preview.svg                         podgląd z góry
 build/ortho_overlay.svg                   model na ortofotomapie – otwórz w przeglądarce, żeby sprawdzić dane
 ```
@@ -85,6 +90,7 @@ i sprawdzone na nim: tekstury i materiały wychodzą identyczne, normalne i UV c
 ```
 py build.py install        # kopiuje folder toru do gry ($AC_ROOT, domyślnie Steam: ...\steamapps\common\assettocorsa)
 ```
+Gra musi być wtedy zamknięta.
 
 ### Ręcznie w ksEditor (opcjonalnie, tylko Windows)
 
@@ -104,7 +110,8 @@ Do obejrzenia modelu albo gdyby gra nie przyjęła KN5 z `kn5.py`:
    | `kerb` | `ksPerPixelNM` | `kerb`, `kerb_nm` | tarki (paski czerwono-żółte) |
    | `kerb_apron` | `ksPerPixelNM` | `kerb_apron`, `kerb_apron_nm` | wylewki z czerwonego betonu (`1APRON`) |
    | `kerb_concrete` | `ksPerPixelNM` | `kerb_concrete`, `kerb_concrete_nm` | szare betonowe wylewki (`2APRON`) |
-   | `concrete` | `ksPerPixelNM` | `concrete`, `concrete_nm` | mur na brzegu terenu (`2WALL`) |
+   | `kerb_apron_red` | `ksPerPixelNM` | `kerb_apron_red`, `kerb_apron_red_nm` | czerwona wylewka bez niebieskiego przed metą (`3APRON`) |
+   | `concrete` | `ksPerPixelNM` | `concrete`, `concrete_nm` | schody z padoku i przy wieży sędziowskiej |
    | `tyre_red`, `tyre_yellow` | `ksPerPixelNM` | `tyre_red`, `tyre_red_nm` itd. | opony band (`TYRES_RED*/YELLOW*`, bez fizyki) |
    | `paint_white` | `ksPerPixelNM` | `paint_white`, `paint_white_nm` | linie krawędzi i korytarzy (`LINES_WHITE`, `LINES_LANES`) |
    | `paint_mint` | `ksPerPixelNM` | `paint_mint`, `paint_mint_nm` | pola startowe (`LINES_GRID`) |
@@ -142,7 +149,7 @@ Do obejrzenia modelu albo gdyby gra nie przyjęła KN5 z `kn5.py`:
    odwróć kanał zielony (albo ustaw mnożnik normalnych na ujemny).
 
 4. Zapisz jako tor: File → Save as KN5, pod nazwą `kartodrom_gostyn.kn5`, do folderu
-   `content	racks\kartodrom_gostyn\` (tego z `build/content/`, albo od razu do gry).
+   `content\tracks\kartodrom_gostyn\` (tego z `build/content/`, albo od razu do gry).
 
 Nazwy menu mogą się nieco różnić między wersjami ksEditor.
 
@@ -150,26 +157,28 @@ Nazwy menu mogą się nieco różnić między wersjami ksEditor.
 
 1. `py build.py install` (albo skopiuj `build\content\tracks\kartodrom_gostyn` z plikiem `.kn5` do
    `assettocorsa\content\tracks\`).
-2. Uruchom AC (najwygodniej przez Content Manager) → Practice → tor „Kartodrom Gostyń”; gokart np. darmowy mod
-   Sodikart Sodi RT10 (wariant GX390).
+2. Uruchom AC (najwygodniej przez Content Manager) → Practice → tor „Kartodrom Gostyń”; gokart: darmowy mod
+   Sodikart Sodi RT10 w wariancie **GX270** (`ad_sodi_rt10`) – ten sam silnik Honda GX270 (~10 KM) co gokarty
+   wypożyczalni (Caroli Stinger i in.); GX390 ma 13 KM i jest o ok. 2 s szybszy od rekordu.
 3. Sprawdź:
    - [ ] tor ma prawdziwy rozmiar (nie 100× za duży lub za mały);
    - [ ] auto pojawia się na prostej startowej, przodem w kierunku nawrotu;
    - [ ] czas okrążenia liczy się na linii z szachownicą;
-   - [ ] trawa zwalnia, bandy z opon i mur zatrzymują;
+   - [ ] trawa zwalnia, bandy z opon i granica terenu zatrzymują;
    - [ ] czas okrążenia gokartem jest w okolicy 50–52 s.
 
 ### Rozwiązywanie problemów
 
 | Objaw | Poprawka |
 |---|---|
-| tor 100× za duży lub za mały | zmień `apply_scale_options` w `blender_build.py` (`FBX_SCALE_ALL` → `FBX_SCALE_UNITS`) |
-| tor leży na boku, obiekty obrócone o −90° | dodaj `bake_space_transform=True` do eksportu w `blender_build.py` |
 | auto stoi tyłem do kierunku jazdy | `"spawn_flip": true` w `data/track.json` |
-| auto spada przez tor | sprawdź, czy obiekty w ksEditor mają nazwy `1ROAD`, `1GRASS` itd. (nazwa = fizyka) |
+| auto spada przez tor | nawierzchnię daje nazwa obiektu (`1ROAD`, `1GRASS` itd.) – sprawdź, czy jej klucz jest w `SURFACES` w `build.py` |
+| przejeżdża się przez bandy albo wybija w powietrze | `WALL` nie może być w `SURFACES` w `build.py` – to wbudowana nawierzchnia AC dla ścian (`1WALL`, `2WALL`); zdefiniowana jako zwykła, robi ze ścian podłoże |
 | za mała lub za duża przyczepność | `FRICTION` w `SURFACES` w `build.py` (z tego powstaje `data/surfaces.ini` w folderze moda) |
+| tor z ksEditora 100× za duży lub za mały | zmień `apply_scale_options` w `blender_build.py` (`FBX_SCALE_ALL` → `FBX_SCALE_UNITS`); KN5 z `kn5.py` tego nie dotyczy |
+| tor z ksEditora leży na boku | dodaj `bake_space_transform=True` do eksportu w `blender_build.py` |
 
-Po każdej zmianie: `python3 build.py all`, ponowny import w ksEditor i zapis KN5.
+Po każdej zmianie: `python3 build.py all` i `py build.py install` (przy zamkniętej grze).
 
 ## 6. Poprawianie toru
 
@@ -181,12 +190,14 @@ w modelu. Po zmianie uruchom `python3 build.py validate` i obejrzyj `build/ortho
 | `data/centerline.csv` | oś toru `x,y,z,width` co 2 m; x – wschód, y – północ [m], z – m n.p.m.; pętla zamknięta niejawnie |
 | `data/features.json` | `start_finish` (linia startu), `grid` (środki namalowanych pól startowych), `painted_lines` (linie korytarzy), `barriers` (bandy z opon), `kerbs` (tarki), `extra_asphalt` (skróty, wjazdy) |
 | `data/elevation.csv` | siatka wysokości terenu co 2 m (GUGiK NMT; 4 m rozmywało np. nasyp pod trybunami) |
+| `data/surroundings.json` | otoczenie poza terenem do ok. 700 m (`fetch-surroundings`): grunt co 10 m, drzewa, budynki |
 | `data/track.json` | parametry; lista `placeholder` to wartości tymczasowe, `sources` to źródła danych |
 
 Współrzędne są w metrach względem punktu `origin_lat_lon` z `track.json`. Tarka powstaje tam, gdzie krawędź asfaltu
 leży bliżej niż `kerb_snap_m` od linii z `kerbs`; jej szerokość to `width` tej tarki (zmierzona przez `fit-kerbs`). Tarka zaczyna się
 na krawędzi asfaltu, a krawędź asfaltu to malowana biała linia. `"style"` tarki: `stripes` (domyślnie, paski czerwono-żółte),
-`apron` (wylewka z czerwonego betonu z jasnym brzegiem), `concrete` (szara betonowa wylewka). Trawa przy torze leży
+`apron` (wylewka: pas czerwony, pas niebieski i biały brzeg), `apron_red` (sama czerwona z białym brzegiem – przed
+metą), `concrete` (szara betonowa wylewka). Trawa przy torze leży
 trochę wyżej niż asfalt (`GRASS_LIFT_M` = 4 cm w `trackgen.py`), a tarki i wylewki są przejściem z jednego na drugie:
 tarka w paski wznosi się od asfaltu, ma garb 5 cm przy trawie (tam ciągły czerwony brzeg) i schodzi na poziom trawy,
 wylewki to równa pochylnia 0 → 4 cm (`KERB_PROFILE`). Gdzie tarki nie ma, trawa wznosi się tak samo od krawędzi
@@ -197,11 +208,21 @@ domyślnie `kerb_taper_m` z `track.json`), bez zwężenia tam, gdzie styka się 
 dodaje drugi pas między tarką a trawą, płasko na poziomie trawy i zwężający się razem z tarką (przy `s2_apex`
 czerwono-niebieski beton za paskami).
 Banda z `"on_kerb": true` może stać na tarce, a `"height"` nadpisuje jej wysokość (np. 0,25 m dla pojedynczej opony
-leżącej przy wierzchołku). `"tyres": "black"` – banda z samych czarnych, niemalowanych opon (`TYRES_BLACK`: rząd
+leżącej przy wierzchołku). `"rows": 2` – dwa rzędy opon obok siebie (0,58 m, symetrycznie wokół odrysowanej linii: przegroda między
+prostymi, ścieżka przy skrócie zachodnim), z `"row2": {"side", "tyres"}` drugi rząd z boku w innym kolorze
+(czarny pierścień wokół `tyre_ring`); drugi rząd urywa się przy innej bandzie. `"tyres": "black"` – banda z samych czarnych, niemalowanych opon (`TYRES_BLACK`: rząd
 wzdłuż skarpy na południu, skrót zachodni, przegroda w nawrocie C), inaczej bloki czerwone / żółte.
 `"stands"`: linie trybun wzdłuż prostej startowej – rząd ławek (czerwone deski na ciemnych nogach) i za nimi, od strony
 z dala od toru, siatkowe ogrodzenie 1,8 m ze słupkami (`STANDS`, `FENCE` z teksturą siatki z przezroczystością; siatka
 dostaje też kolizję w `1WALL`); obrys ławek z ortofotomapy 5 cm, wygląd ze zdjęć toru.
+`"road_lines"`: linie na asfalcie toru (`colour`, `width`, opcjonalnie `"dash": [kreska, przerwa]` po `solid_m`
+metrach ciągłej) – żółte linie zjazdu do pitu ułożone porządnie, nie jak na zdjęciu: osobny pas 2,3 m przy lewej krawędzi – przy zjeździe 20 m
+przerywanej, 22 m ciągłej i łuk do alei padoku, przy wyjeździe łuk z alei na linię korytarza, ciągła 12 m za wylotem,
+potem przerywana; `"arrows"`: malowane strzałki (`at`, `dir`, `length`) – `LINES_YELLOW_ROAD`, materiał `paint_yellow`.
+`"front_fence"` (w `stands`): niski płotek 1 m przed ławkami od strony toru na całej długości. `"tents"`: białe
+namioty sędziowskie (`at`, `size`, `turn`; przy linii startu i po drugiej stronie toru, przy oponach, gdzie kolorowe przechodzą w czarne) z kolizją.
+`"banners"`: banery 3 × 0,9 m z oficjalnym logo toru (`data/logo_kartodrom.png` ze strony kartodrom-gostyn.pl,
+przycięte do owalu) na wskazanym ogrodzeniu (`fence`, `at_m` metrów wzdłuż niego), zwrócone do toru.
 `"paint"`: malunki na padoku – `kind: "grid"` (czworokąt pocięty na pasy: dwa rzędy po 10 pól, co drugie miętowe,
 między nimi niebieski pas alei, białe obrysy) i `kind: "line"`; leżą 1 cm nad płytą (`LINES_*_PAINT`).
 `"buildings"`: obrys (z dachu na ortofotomapie), wysokość, elewacja (`club` – gładki biały główny budynek z wąskimi
@@ -215,7 +236,18 @@ ortofotomapie). `"stairs"`: schody z padoku na nasyp trybun z czerwono-białą b
 z teksturą z przezroczystością (`ksPerPixelAT`, atlas czterech wariantów z `textures.tree_atlas`), oświetlone jak
 grunt. Korony z liśćmi wykryte na zdjęciu po kolorze i fakturze, drzewa bez liści na zdjęciu z kwietnia (szpaler przy
 drodze na wschodzie, skarpa na południu) i iglaki przy zachodnim parkingu rozstawione ręcznie – do poprawiania w pliku.
-Płyta z `extra_asphalt` może być dowolnym wielokątem bez samoprzecięć. Pola startowe `AC_START_*` stoją na punktach z `grid`
+Płyta z `extra_asphalt` może być dowolnym wielokątem bez samoprzecięć; z `"surface": "pit"` trafia do `1PIT` (aleja
+serwisowa w AC, `IS_PITLANE`: padok z wjazdem od zachodu i wyjazdem na wschodzie). `"pits"`: `{"paint": <siatka z "paint">,
+"exit": [x, y]}` – stanowiska `AC_PIT_*` na środkach namalowanych pól padoku, kolejno od najbliższego
+wyjazdu, ustawione wzdłuż rzędów przodem do wyjazdu (bez `pits` stoją na polach startowych).
+`"fences"`: ogrodzenia z siatki ze słupkami (kolizja w `1WALL`): cały tor – siatka 2 m (`perimeter`): na północy na
+skarpie nad nawrotem (słupki widać na zdjęciu 5 cm), na zachodzie grzbietem skarpy między parkingiem a torem
+(najwyższa linia terenu w poprzek niej, w poprzek rampy z parkingu), na południu tuż za bandami z opon, przy
+pierwszym zakręcie prostopadle od drogi, od słupka bramy, narożnik za trybunami i padok, ogrodzony ze wszystkich
+stron (od minitoru i od wschodu słupki widać na zdjęciu 5 cm, od zachodu i południa wzdłuż band), z przerwą na wjazd
+(południowy zachód) i wyjazd (południowy wschód). `"tyre_groups"`: luźne opony, jeden słupek na punkt (`tyres` – kolor,
+`height`) z kolizją; `minitrack` to czarne opony minitoru dla gokartów na północ od padoku, wykryte pojedynczo na
+zdjęciu 5 cm (czerwone gumowe pasy minitoru zostają na zdjęciu terenu). Pola startowe `AC_START_*` stoją na punktach z `grid`
 (kolejno od linii mety); gdy `grid_slots` w `track.json` jest większe, kolejne pola przedłużają obie kolumny o zmierzony
 rozstaw rzędów. Bandy rysowane są jako słupki opon (`TYRES_*`, co 0,6 m, opony po ok. 0,2 m), a zderzenia liczy
 niewidoczna bryła `1WALL`.
@@ -232,7 +264,25 @@ python3 build.py fit --force              # oś + szerokość dopasowane do asfa
                                           # (krawędź nie wychodzi za odrysowane bandy ani na płyty extra_asphalt)
 python3 build.py fetch-elevation          # wysokości NMT GUGiK
 python3 build.py fit-kerbs                # szerokość każdej tarki zmierzona na ortofotomapie -> features.json
+python3 build.py ai-line REPLAY.acreplay  # linia AI z najszybszego okrążenia powtórki -> data/ai_line.csv
+                                          # (+ data/ai_pit_lane.csv); `mod` zapisuje ai/fast_lane.ai i ai/pit_lane.ai
+python3 build.py fetch-surroundings       # otoczenie: NMT + NMPT GUGiK 2 m (WCS) i szerokie zdjęcie ortho_far
+                                          # -> data/surroundings.json (grunt, drzewa, budynki; ok. 2 min)
 ```
+**Linia AI** (`data/ai_line.csv`): najszybsze pełne okrążenie z powtórki AC (`ai_line.py` czyta pozycje gokarta
+z pliku `.acreplay`, okrążenie bez resetu do boksów), co 1 m od linii mety; `data/ai_pit_lane.csv` to linia alei
+serwisowej: pas zjazdu, zachodnia aleja padoku, przejazd między boksami i wyjazd tak, jak przejechał go gokart w
+powtórce. Bez nich AC nie zna pozycji na okrążeniu ani boksów (pierwsze „okrążenie” z boksu liczyło się jako
+najlepsze). Obecna linia: okrążenie 48,465 s z 5.11.2026.
+
+**Otoczenie** (`data/surroundings.json`) wypełnia horyzont: tor leży na skraju Gostynia, na zachodzie i północy miasto, na
+wschodzie i południu pola. Z różnicy NMPT − NMT (wysokość nad gruntem) komórka ponad 2,5 m jest dachem, gdy powierzchnia
+wokół niej jest płaska (dopasowana płaszczyzna, błąd ≤ 0,6 m), a zdjęcie nie jest tam zielone, inaczej koroną drzewa.
+Budynki to bryły o zarysie z dachu (uproszczonym do ~1 m), wysokości mediany i tynkowanych ścianach z oknami
+(`far_wall_0..3`, `textures.house_facade`), dach to zdjęcie; w obrębie terenu tylko te z dala od toru i od budynków z
+`features.json`. Drzewa tylko poza terenem (w nim są w `features.json`); dalej niż 300 m od toru po dwie płaszczyzny.
+Grunt otoczenia (`FAR_GROUND`, zdjęcie `ortho_far` ok. 2,8 px/m) styka się z terenem na jego krawędzi, a granica terenu
+(`2WALL`) jest niewidoczna.
 `fit` i `import-osm` nadpisują `data/centerline.csv` – najpierw zacommituj zmiany.
 
 **Uwaga:** GUGiK wymienił zdjęcie w usłudze WMS. Klasyfikator kolorów w `fit.py` był dostrojony do ortofotomapy pobranej
@@ -244,28 +294,34 @@ nowym zdjęciu (mediana odchyłki 2–4 cm); w kilku miejscach przesunięto je r
 ## 7. Jak to działa
 
 ```
-data/*.csv, *.json ──> trackgen.py ──> build/mesh.json ──> blender_build.py ──> FBX ──> ksEditor ──> KN5
-   (dane)              (siatki, UV,                       (Blender w tle:        (Windows)
-                        walidacja)                          materiały, eksport)
+data/*.csv, *.json ──> trackgen.py ──> build/mesh.json ──> blender_build.py ──> tekstury, materials.json
+   (dane)              (siatki, UV,           │            (Blender w tle;       (+ FBX i .blend do podglądu)
+                        walidacja)            │                                         │
+                                              └───────────> kn5.py <────────────────────┘ ──> KN5
 ```
 - `trackgen.py` – spline przez oś, siatki asfaltu, tarek, pobocza, band i terenu, punkty AC, walidacja (czysty Python).
 - `fit.py` – odczyt ortofotomapy i wykrywanie krawędzi asfaltu.
 - `build.py` – wiersz poleceń: pobieranie danych, podglądy, pliki moda, uruchomienie Blendera.
-- `blender_build.py` – uruchamiany w Blenderze: obiekty, tekstury, punkty AC, eksport FBX, render `ui/preview.png`.
+- `blender_build.py` – uruchamiany w Blenderze: obiekty, tekstury, materiały (`materials.json`), punkty AC, eksport FBX,
+  render `ui/preview.png`.
+- `kn5.py` – zapis KN5 z `mesh.json`, `materials.json` i tekstur (czysty Python, bez ksEditora).
+- `persistence.py` – definicje shaderów AC i plik `.fbx.ini` dla ksEditora (Load Persistence).
 - `textures.py` – proceduralne, bezszwowe tekstury i mapy normalnych (asfalt, beton, tarki, opony, malowanie);
   numpy z Blendera, więc dalej bez `pip install`.
 
-Obiekty w AC (pierwsza cyfra + nazwa nawierzchni = fizyka): `1ROAD`, `2ROAD` (płyty),
-`1APRON` i `2APRON` (czerwone i szare wylewki), `1KERB` (tarki w paski), `1GRASS`, `2GRASS`, `3GRASS` (teren), `1WALL` (kolizja band, niewidoczna), `2WALL` (mur). Bez fizyki: `TYRES_RED`, `TYRES_YELLOW` (opony; przy ponad 60 000 wierzchołków dzielone na `_2`, `_3`…),
-`LINES_WHITE`, `LINES_LANES`, `LINES_GRID`, `LINES_START` (malowanie). Punkty: `AC_START_0..9`, `AC_PIT_0..9`, `AC_TIME_0_L/R`, `AC_HOTLAP_START_0`.
+Obiekty w AC (pierwsza cyfra + nazwa nawierzchni = fizyka): `1ROAD`, `2ROAD` (płyty), `1PIT` (padok, aleja serwisowa),
+`1APRON`, `2APRON` i `3APRON` (wylewki: czerwono-niebieskie, szare, czerwone), `1KERB` (tarki w paski), `1GRASS`, `2GRASS`, `3GRASS` (teren), `1WALL`
+(kolizja band, ogrodzeń i budynków, niewidoczna), `2WALL` (niewidoczna granica terenu). Bez fizyki: `TYRES_RED`,
+`TYRES_YELLOW`, `TYRES_BLACK` (opony; przy ponad 60 000 wierzchołków dzielone na `_2`, `_3`…), `LINES_*` (malowanie),
+`TREES`, `STANDS`, `FENCE*`, `BLDG_*`, `BOARD*`, `LAMPS`, otoczenie `FAR_GROUND`, `FAR_WALLS_0..3`, `FAR_ROOFS`,
+`FAR_TREES*`. Punkty: `AC_START_0..9`, `AC_PIT_0..19`, `AC_TIME_0_L/R`, `AC_HOTLAP_START_0`.
 
 ## 8. Do zrobienia
 
-- strojenie fizyki po pierwszym przejeździe (cel: 50–52 s);
-- linia AI (`ai/fast_lane.ai`, nagrywana w grze);
+- strojenie fizyki po kolejnych przejazdach (cel: 50–52 s);
 - mapa toru do gry (`map.png` + `data/map.ini`), kamery do powtórek;
-- budynki i drzewa wokół toru (np. z modelu pokrycia terenu GUGiK), pachołki przy wierzchołkach, ogrodzenie;
-- ostrzejsza trawa z bliska (tekstura detalu na ortofotomapie, np. przez Custom Shaders Patch).
+- pachołki przy wierzchołkach;
+- przestrojenie `fit.classify()` do zdjęcia z 2026 r. (patrz uwaga w rozdziale 6).
 
 ## Źródła danych i licencje
 
@@ -274,5 +330,6 @@ Obiekty w AC (pierwsza cyfra + nazwa nawierzchni = fizyka): `1ROAD`, `2ROAD` (p�
 | ortofotomapa, numeryczny model terenu | © GUGiK, [Geoportal.gov.pl](https://www.geoportal.gov.pl/) |
 | oś początkowa toru | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, licencja ODbL |
 | długość, szerokość, liczba zakrętów, rekord | [kartodrom-gostyn.pl](https://kartodrom-gostyn.pl/tor/) |
+| logo na banerach | © Kartodrom Gostyń, [kartodrom-gostyn.pl](https://kartodrom-gostyn.pl/) |
 | kolory tarek i band | zdjęcia toru i nagrania z [kanału YouTube toru](https://www.youtube.com/@kartodromgostyn) |
 | weryfikacja tarek, pola startowe | zdjęcie z drona (wrzesień 2025), plan toru PZM, wiedza lokalna autora |

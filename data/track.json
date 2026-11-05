@@ -29,7 +29,7 @@
   "line_width_m": 0.1,
   "grid_slots": 10,
   "grid_spacing_m": 5.0,
-  "pit_slots": 10,
+  "pit_slots": 20,
   "hotlap_back_m": 50.0,
   "spawn_flip": false,
 
@@ -46,6 +46,8 @@
   "ortho_px_per_m": 12.0,
   "ortho_near_margin_m": 8.0,
   "ortho_near_px_per_m": 20.0,
+  "surroundings_m": 700.0,
+  "surroundings_cell_m": 10.0,
 
   "placeholder": [
     "start_xy (point along the straight)", "kerb_width_m (default for kerbs without a measured width)", "kerb_min_curvature", "line_width_m",
@@ -62,6 +64,7 @@
     "kerb widths: measured on the orthophoto by build.py fit-kerbs (80th percentile per kerb), cross-checked on onboard videos",
     "asphalt grey, white edge lines: onboard videos (youtube.com/watch?v=ZrJTsDWJeKA, JqjP0Bvsnjk)",
     "elevation: GUGiK NMT (services.gugik.gov.pl/nmt), m a.s.l.",
+    "surroundings (data/surroundings.json): GUGiK NMT + NMPT 2 m over WCS (mapy.geoportal.gov.pl PZGIK/NMT, PZGIK/NMPT) and the orthophoto, build.py fetch-surroundings (2026-11-05)",
     "centreline start: OpenStreetMap ways 378990687 + 558923489, (c) OpenStreetMap contributors, ODbL",
     "start/finish on the long east straight (83 m OSM gap), direction toward the parallel straight via the hairpin: local knowledge from the project author (2026-10-17)"
   ]

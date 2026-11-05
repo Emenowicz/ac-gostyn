@@ -20,7 +20,9 @@ INVISIBLE = {"collider"}  # fully transparent (alpha 0): collision-only objects,
 ALPHA_TEXTURES = {"tree": lambda: textures.tree_atlas(), "fence": lambda: textures.fence_mesh(),
                   "fence_wire": lambda: textures.fence_wire()}  # cut out (alpha test)
 PHOTOS = ("ortho", "ortho_near")  # orthophotos: + mask and detail textures (ksMultilayer in ksEditor)
-MATTE = set(PHOTOS) | {"grass", "ground"}
+MATTE = set(PHOTOS) | {"grass", "ground", "ortho_far"}
+# the wide photo round the terrain (surroundings: distant ground and roofs) - far away, so no mask or detail layers
+FAR_PHOTO = "ortho_far"
 # asphalt on the sharp photo's UVs (trackgen drapes 1ROAD / 2ROAD when there is one): base = the photo's asphalt
 # brightness map (road_macro), detail = the 8 m asphalt tile
 ROAD_MACRO = bool(data.get("photo_near"))
@@ -117,11 +119,12 @@ def detail_textures():
 
 
 # specular (ksSpecular, ksSpecularEXP) per material for ksEditor; the rest stays matte (grass, soil, photo terrain)
-SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_concrete": (0.1, 15),
-         "concrete": (0.05, 10), "paint_white": (0.25, 30), "paint_mint": (0.25, 30), "chequer": (0.25, 30),
+SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_apron_red": (0.15, 20), "kerb_concrete": (0.1, 15),
+         "concrete": (0.05, 10), "paint_white": (0.25, 30), "paint_mint": (0.25, 30), "paint_yellow": (0.25, 30),
+         "chequer": (0.25, 30), "banner": (0.15, 20), "tent": (0.1, 10),
          "tyre_red": (0.15, 15), "tyre_yellow": (0.15, 15), "tyre_black": (0.15, 15), "bench": (0.1, 15),
          "fence": (0.3, 20), "fence_wire": (0.2, 15)}
-FLAT_GROUND = ("ROAD", "GRASS", "LINES_", "KERB", "APRON")  # objects lying on the ground: no shadow casting
+FLAT_GROUND = ("ROAD", "GRASS", "LINES_", "KERB", "APRON", "PIT", "FAR_GROUND")  # lying on the ground: no shadows
 
 
 def ks_persistence(details):
@@ -167,6 +170,8 @@ def ks_persistence(details):
                           {"txDiffuse": "road_macro.png", "txMask": "mask_r.png", "txDetailR": "road.png",
                            "txDetailG": "road.png", "txDetailB": "road.png", "txDetailA": "road.png",
                            "txDetailNM": "road_nm.png"})
+        elif name == FAR_PHOTO:  # plain photo, lit like the terrain photo (its detail averages out to the photo)
+            mats[name] = ("ksPerPixel", {**vals, "ksAmbient": 0.4, "ksDiffuse": 0.4}, {"txDiffuse": f"{name}.png"})
         elif name in INVISIBLE or name in ALPHA_TEXTURES:  # alpha-tested: collision (alpha 0), trees, fence mesh
             mats[name] = ("ksPerPixelAT", {**vals, "ksAlphaRef": 0.5}, {"txDiffuse": f"{name}.png"})
         elif os.path.exists(os.path.join(texdir, name + "_nm.png")):
@@ -174,7 +179,7 @@ def ks_persistence(details):
         else:
             mats[name] = ("ksPerPixel", vals, {"txDiffuse": f"{name}.png"})
     meshes = [o["name"] for o in data["objects"]]
-    no_shadow = [m for m in meshes if any(k in m for k in FLAT_GROUND) or m == "1WALL"]
+    no_shadow = [m for m in meshes if any(k in m for k in FLAT_GROUND) or m in ("1WALL", "2WALL")]
     text = persistence.fbx_ini(
         os.path.basename(out), mats, meshes, [e["name"] for e in data["empties"]],
         date=datetime.datetime.now().strftime("%m/%d/%Y %I:%M:%S %p"), no_shadow=no_shadow)
@@ -273,12 +278,13 @@ def preview_road():
 def material(name):
     if name not in materials:
         normal = None
-        if name in ("ortho", "ortho_near"):  # GUGiK orthophotos, resampled to a power-of-two texture
-            img = load_photo("photo" if name == "ortho" else "photo_near")
+        if name in ("ortho", "ortho_near", FAR_PHOTO):  # GUGiK orthophotos, resampled to a power-of-two texture
+            img = load_photo({"ortho": "photo", "ortho_near": "photo_near", FAR_PHOTO: "photo_far"}[name])
             img.filepath_raw = os.path.join(texdir, name + ".png")
             img.file_format = "PNG"
             img.save()
-            photo_mask(name, img)
+            if name != FAR_PHOTO:
+                photo_mask(name, img)
         elif name == "road" and ROAD_MACRO:  # FBX: the brightness map; the tile is its detail (ksMultilayer)
             img, road_tile[:] = road_macro()
         elif name in ALPHA_TEXTURES:  # RGBA (ksPerPixelAT): written as is, loaded back for the preview

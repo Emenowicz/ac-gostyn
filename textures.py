@@ -8,6 +8,9 @@ height into a tangent-space normal map (OpenGL convention: green = +v).
 Texel sizes match the UVs written by trackgen (UV_M = 4 m per tile, ROAD_UV_M = 8 m for asphalt): asphalt 2048 px
 per 8 m and concrete 1024 px per 4 m (4 mm/px), kerbs 256 px across the kerb (u 0..1) x 1024 px per 4 m along it.
 """
+import functools
+import os
+
 import numpy as np
 
 RED, YELLOW, WHITE = (0.72, 0.07, 0.06), (0.93, 0.72, 0.08), (0.92, 0.92, 0.90)
@@ -447,6 +450,112 @@ def annex_sign(length=11.3, seed=215, ppm=80):
     return img, ht
 
 
+BANNER_M = (3.0, 0.9)  # the vinyl banners on the fences: length x height (trackgen maps them once)
+
+
+# the official logo (kartodrom-gostyn.pl, logo_kartodrom_full.png, 2026-11-05): cropped to the oval, its black
+# background made transparent, 300 px high
+LOGO_PNG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "logo_kartodrom.png")
+
+
+@functools.lru_cache(maxsize=4)
+def read_png(path):
+    """8-bit RGB / RGBA PNG (non-interlaced) -> (h, w, 4) float 0..1, row 0 = bottom (as the makers here)."""
+    import struct
+    import zlib
+    with open(path, "rb") as f:
+        data = f.read()
+    assert data[:8] == bytes([137, 80, 78, 71, 13, 10, 26, 10]), path
+    pos, idat, w = 8, b"", None
+    while pos < len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype, _, _, interlace = struct.unpack(">IIBBBBB", body)
+            assert depth == 8 and ctype in (2, 6) and not interlace, (path, depth, ctype, interlace)
+            ch = 4 if ctype == 6 else 3
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw = np.frombuffer(zlib.decompress(idat), np.uint8).reshape(h, 1 + w * ch)
+    out = np.zeros((h, w * ch), np.int32)
+    prev = np.zeros(w * ch, np.int32)
+    for r in range(h):  # undo the per-row filters (None, Sub, Up, Average, Paeth)
+        kind, line = raw[r, 0], raw[r, 1:].astype(np.int32)
+        cur = np.zeros(w * ch, np.int32)
+        if kind == 0:
+            cur = line
+        elif kind == 2:
+            cur = (line + prev) & 255
+        else:
+            for i in range(w * ch):
+                left = cur[i - ch] if i >= ch else 0
+                if kind == 1:
+                    cur[i] = (line[i] + left) & 255
+                elif kind == 3:
+                    cur[i] = (line[i] + ((left + prev[i]) >> 1)) & 255
+                else:
+                    ul = prev[i - ch] if i >= ch else 0
+                    p = left + prev[i] - ul
+                    pa, pb, pc = abs(p - left), abs(p - prev[i]), abs(p - ul)
+                    cur[i] = (line[i] + (left if pa <= pb and pa <= pc else prev[i] if pb <= pc else ul)) & 255
+        out[r], prev = cur, cur
+    img = out.reshape(h, w, ch) / 255.0
+    if ch == 3:
+        img = np.dstack((img, np.ones((h, w))))
+    return img[::-1]
+
+
+def _resample(img, h, w):
+    """Box-filtered resize (h, w) - for shrinking a picture onto a texture."""
+    ys = np.linspace(0, img.shape[0], h + 1).astype(int)
+    xs = np.linspace(0, img.shape[1], w + 1).astype(int)
+    cy = np.add.reduceat(img, ys[:-1], axis=0) / np.diff(ys)[:, None, None]
+    return np.add.reduceat(cy, xs[:-1], axis=1) / np.diff(xs)[None, :, None]
+
+
+def banner(seed=260, ppm=300):
+    """A vinyl banner: white, the official Kartodrom Gostyń logo in the middle (data/logo_kartodrom.png, from
+    kartodrom-gostyn.pl; without it "KARTODROM" / "GOSTYŃ" in block letters), red / yellow kerb-stripe bands top and
+    bottom, chequered flag blocks on both sides, grommets in the corners."""
+    w, h = int(BANNER_M[0] * ppm), int(BANNER_M[1] * ppm)
+    img = np.ones((h, w, 3)) * np.asarray(WHITE)
+    ht = 0.1 * noise((h, w), 1.0, seed)
+    band, stripe = int(0.1 * ppm), int(0.25 * ppm)
+    cols = np.where(((np.arange(w) // stripe) % 2 == 0)[None, :, None], RED, YELLOW)
+    img[:band] = cols[0]
+    img[h - band:] = cols[0]
+    inner = h - 2 * band - int(0.06 * ppm)  # free height between the bands
+    sq = inner // 6
+    for x0 in (int(0.15 * ppm), w - int(0.15 * ppm) - 5 * sq):  # chequered blocks, 5 x 6 squares
+        for i in range(6):
+            for j in range(5):
+                c = (0.05, 0.05, 0.05) if (i + j) % 2 == 0 else WHITE
+                y = band + int(0.03 * ppm) + i * sq
+                img[y:y + sq, x0 + j * sq:x0 + (j + 1) * sq] = c
+    if os.path.exists(LOGO_PNG):
+        logo = read_png(LOGO_PNG)
+        lh = inner
+        lw = int(round(lh * logo.shape[1] / logo.shape[0]))
+        small = _resample(logo, lh, lw)
+        x0, y0 = (w - lw) // 2, band + int(0.03 * ppm)
+        a_ = small[..., 3:4]
+        img[y0:y0 + lh, x0:x0 + lw] = img[y0:y0 + lh, x0:x0 + lw] * (1 - a_) + small[..., :3] * a_
+    else:
+        span = w - 2 * (int(0.15 * ppm) + 5 * sq) - int(0.16 * ppm)
+        gap = int(0.06 * ppm)
+        cell = min(span // (9 * 6 - 1), (inner - gap) // 14)
+        top = (h - (14 * cell + gap)) // 2
+        for k, (text, colour) in enumerate((("KARTODROM", RED), ("GOSTYŃ", (0.06, 0.06, 0.06)))):
+            _text(img, text, (w - cell * (len(text) * 6 - 1)) // 2, top + k * (7 * cell + gap), cell, colour)
+    yy, xx = np.ogrid[:h, :w]
+    for gx in (int(0.04 * ppm), w - int(0.04 * ppm)):  # grommets
+        for gy in (int(0.04 * ppm), h - int(0.04 * ppm)):
+            img[np.abs(np.hypot(xx - gx, yy - gy) - 0.012 * ppm) < 0.006 * ppm] = (0.6, 0.6, 0.58)
+    tone = noise((h, w), 30, seed + 1) * 0.02
+    return np.clip(img * (1 + tone[..., None]), 0, 1), ht
+
+
 def red_roof(size=256, seed=245, colour=(0.62, 0.20, 0.15)):
     """Roof sheet of the dark shed north of the annex, red, 8 m tile."""
     g = noise((size, size), 1.0, seed) * 0.05
@@ -501,6 +610,20 @@ def shed_facade(seed=230, ppm=80):
     rows = (np.arange(h) % int(0.1 * ppm)) < 2  # roller door slats (rows from the bottom)
     sub = img[:int(2.4 * ppm), int(0.3 * ppm):int(2.7 * ppm)]
     sub[rows[:int(2.4 * ppm)]] *= 0.8
+    return np.clip(img, 0, 1), ht
+
+
+# houses round the track (the surroundings): plaster colours, one per material far_wall_<k>, and the tile size
+FAR_WALL_PLASTERS = [(0.86, 0.84, 0.79), (0.87, 0.79, 0.60), (0.69, 0.69, 0.67), (0.89, 0.84, 0.62)]
+FAR_WALL_TILE_M = (4.0, 3.0)  # one window bay along the wall x one storey (trackgen maps the walls with it)
+
+
+def house_facade(colour, seed, ppm=48):
+    """A plastered house wall seen from afar, one window bay of a storey (FAR_WALL_TILE_M): a white-framed window,
+    sill at 0.9 m; repeats along the wall and up it."""
+    w, h = int(FAR_WALL_TILE_M[0] * ppm), int(FAR_WALL_TILE_M[1] * ppm)
+    img, ht = _facade_base(w, h, colour, seed)
+    _windows(img, ht, ppm, [1.4], [0.9], (1.2, 1.4))
     return np.clip(img, 0, 1), ht
 
 
@@ -572,6 +695,8 @@ def write_png(path, rgba):
 # name -> (maker, normal-map strength); trackgen's material names
 SURFACES = {"road": (asphalt, 6.0), "concrete": (concrete, 4.0), "kerb": (kerb_stripes, 3.0),
             "kerb_apron": (kerb_apron, 4.0), "kerb_concrete": (kerb_concrete, 4.0), "paint_white": (paint_white, 2.0),
+            # the pour along the edge before the finish line: red with the white border, no blue (5 cm photo)
+            "kerb_apron_red": (lambda: kerb_apron(red_end=0.86, blue_end=0.86, seed=45), 4.0),
             "paint_mint": (lambda: paint_white(seed=65, colour=(0.66, 0.78, 0.72)), 2.0),  # grid boxes (photo)
             "chequer": (chequer, 2.0),
             "tyre_red": (lambda: tyre((0.62, 0.08, 0.06), seed=70), 3.0),
@@ -579,14 +704,17 @@ SURFACES = {"road": (asphalt, 6.0), "concrete": (concrete, 4.0), "kerb": (kerb_s
             "tyre_black": (lambda: tyre((0.09, 0.09, 0.09), seed=90), 3.0),  # unpainted rows (embankment)
             "bench": (bench_atlas, 2.0),
             "paint_blue": (lambda: paint_white(seed=66, colour=(0.45, 0.62, 0.82)), 2.0),  # paddock pit strip
+            "paint_yellow": (lambda: paint_white(seed=67, colour=(0.86, 0.74, 0.24)), 2.0),  # pit entry / exit lines
             "club": (club_facade, 2.0), "annex": (annex_facade, 2.0), "annex_sign": (annex_sign, 2.0),
             "roof_red": (red_roof, 2.0), "awning": (lambda: red_roof(seed=246, colour=(0.33, 0.20, 0.13)), 2.0),
             "booth": (booth_facade, 2.0), "booth_sign": (booth_sign, 2.0),
             "shed": (shed_facade, 2.0), "roof": (roof, 2.0), "timing_board": (timing_board, 0.5),
-            "lamp": (lamp_atlas, 0.5), "railing": (railing, 0.5)}
+            "lamp": (lamp_atlas, 0.5), "railing": (railing, 0.5), "banner": (banner, 0.5),
+            "tent": (lambda: paint_white(seed=68, colour=(0.95, 0.95, 0.94)), 0.5),  # canopy canvas
+            **{f"far_wall_{k}": ((lambda k=k: house_facade(c, 300 + k)), 2.0) for k, c in enumerate(FAR_WALL_PLASTERS)}}
 # tile seams that must be invisible (0 = along v, 1 = along u): facades repeat along the walls only, the sign and
 # the screen are mapped once, the kerb stripes' hard edges repeat every stripe
 SEAM_AXES = {"kerb": (1,), "club": (1,), "annex": (1,), "booth": (1,), "shed": (1,), "annex_sign": (),
              "booth_sign": (),
              "timing_board": (),
-             "lamp": (), "railing": ()}  # flat colours, no relief
+             "lamp": (), "railing": (), "banner": ()}  # flat colours, no relief
