@@ -370,6 +370,7 @@ assert struct.unpack_from("<4i", blob, 0) == (7, 100, 0, 0) and len(blob) == 16 
 assert all(math.dist(p[:3], q) < 1e-4 for p, q in zip(ring, back))
 ex = struct.unpack_from("<18f", blob, 16 + 2000 + 4)
 assert abs(ex[0] - 10.0) < 1e-6 and abs(ex[4] - R) / R < 0.01, ex  # speed, radius
+assert ex[3] > 0 and ex[8] == 1.0, ex  # counter-clockwise ring = left turn: lateral g +, direction +1 (as Kunos)
 assert abs(sum(struct.unpack_from("<f", blob, 16 + 20 * 99 + 12)) - 2 * math.pi * R * 99 / 100) < 0.1  # distance
 
 # KN5 writer: a one-quad track + a start dummy round-trips through the layout ksEditor writes; AC axes (x, z, -y),

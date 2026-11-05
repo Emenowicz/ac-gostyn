@@ -707,6 +707,15 @@ def write_ai(cfg, geo, track):
     right = [p[:2] for p in geo["polylines"]["road_r"]]
     n = ai.write_ai(os.path.join(track, "ai", "fast_lane.ai"), _read_csv(AI_LINE), left, right)
     m = ai.write_ai(os.path.join(track, "ai", "pit_lane.ai"), _read_csv(AI_PIT), closed=False)         if os.path.exists(AI_PIT) else 0
+    # AC's AI speed multiplier over the whole lap (data/ai_hints.ini, as Kunos use on sections of magione / imola):
+    # the AI on the GX270 lapped in ~56 s on the line driven in 50.1 s, slower everywhere - corners and straights
+    hint = cfg.get("ai_speed_hint", 1.0)
+    path = os.path.join(track, "data", "ai_hints.ini")
+    if hint != 1.0:
+        with open(path, "w") as f:
+            f.write(f"[HINT_0]\nSTART=0.0\nEND=1.0\nVALUE={hint}\n")
+    elif os.path.exists(path):
+        os.remove(path)
     print(f"ai -> {n} points fast_lane.ai, {m} pit_lane.ai")
 
 

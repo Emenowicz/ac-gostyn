@@ -7,8 +7,10 @@ smoothly from frame to frame, instead of decoding the whole header.
 
 AI spline (.ai, version 7, checked field by field against Kunos' magione): int version, point count, lap time 0,
 sample count 0; per point x, y, z (AC axes), distance from the start, index; then the count again and 18 floats per
-point - speed [m/s], gas, brake, lateral g, radius, distance to the left / right edge, camber, direction (-1), normal
-(3), segment length, forward (3), tag, grade; then an int 0 (no lookup grid, as Kunos' pit lanes).
+point - speed [m/s], gas, brake, lateral g (+ in left turns), radius, distance to the left / right edge (as driven),
+camber, turn direction (+1 left, -1 right), normal (3), segment length, forward (3), tag, grade; then an int 0 (no
+lookup grid, as Kunos' pit lanes). The signs were checked on magione: field 3 and 8 follow the turn (an AI told that
+every corner turns right drove slow and careful).
 
 Pure stdlib.
 """
@@ -153,8 +155,10 @@ def write_ai(path, points, left=None, right=None, closed=True):
         sl = _edge_dist(points[i], left) if left else 3.0
         sr = _edge_dist(points[i], right) if right else 3.0
         grade = fy / (math.hypot(fx, fz) or 1.0)  # rise over run
-        out.append(struct.pack("<18f", v, 1.0 if dv >= 0 else 0.0, 1.0 if dv < -0.05 else 0.0, v * v / radius / 9.81,
-                               radius, sl, sr, 0.0, -1.0, 0.0, 1.0, 0.0, seg[i], *fwd, 0.0, grade))
+        turn = 1.0 if dh > 0 else -1.0  # our plan: + = left turn; Kunos: lateral g + and direction +1 for left
+        out.append(struct.pack("<18f", v, 1.0 if dv >= 0 else 0.0, 1.0 if dv < -0.05 else 0.0,
+                               turn * v * v / radius / 9.81, radius, sl, sr, 0.0, turn, 0.0, 1.0, 0.0, seg[i], *fwd,
+                               0.0, grade))
     out.append(struct.pack("<i", 0))
     with open(path, "wb") as f:
         f.write(b"".join(out))

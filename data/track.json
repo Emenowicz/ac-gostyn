@@ -47,6 +47,7 @@
   "ortho_near_margin_m": 8.0,
   "ortho_near_px_per_m": 20.0,
   "surroundings_m": 700.0,
+  "ai_speed_hint": 1.12,
   "surroundings_cell_m": 10.0,
 
   "placeholder": [
