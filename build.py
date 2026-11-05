@@ -649,18 +649,26 @@ def _read_csv(path):
 PIT_SPEED = 8.0  # m/s on the pit lane line (the paddock: walking pace for karts)
 
 
-def ai_line(cfg, replay):
-    """The fastest lap of a replay -> data/ai_line.csv (x, y, z, speed every 1 m from the start line; z = the road,
+def ai_line(cfg, replays):
+    """The clean laps of one or more replays (the first car = the player; within 4 % of the fastest), averaged ->
+    data/ai_line.csv (x, y, z, speed every 1 m from the start line; z = the road,
     the recorded car position less ai_line.AC_HEIGHT_OFFSET), and the pit lane line -> data/ai_pit_lane.csv: on the
     track to the pit entry (the yellow lines' lane, half a lane from the edge), up the paddock's west lane, along the
     aisle between the boxes and out of the exit lane as the replay drove it from the boxes, back onto the racing line."""
     import ai_line as ai
-    interval, path = ai.read_replay(replay)
     feats = trackgen.load_features(FEATURES)
-    lap_s, lap = ai.best_lap(path, interval, feats["start_finish"])
-    lap = [(x, y, z - ai.AC_HEIGHT_OFFSET, v) for x, y, z, v in lap]
-    _write_csv(AI_LINE, lap, "x,y,z,speed", f"AI line: the fastest lap ({lap_s:.3f} s) of {os.path.basename(replay)} "
-               f"({date.today()}), every 1 m from the start line; speed m/s")
+    laps_ = []
+    for replay in replays:
+        interval, path = ai.read_replay(replay)
+        laps_ += ai.all_laps(path, interval, feats["start_finish"])
+    best = min(t for t, _ in laps_)
+    laps_ = [tl for tl in laps_ if tl[0] <= best * 1.04]
+    lap_s = best
+    lap = [(x, y, z - ai.AC_HEIGHT_OFFSET, v) for x, y, z, v in ai.average_laps(laps_)]
+    interval, path = ai.read_replay(replays[0])  # the pit lane: the exit as driven in the first replay
+    _write_csv(AI_LINE, lap, "x,y,z,speed", f"AI line: {len(laps_)} clean laps ({best:.3f}-{max(t for t, _ in laps_):.3f} s) "
+               f"of {', '.join(os.path.basename(r) for r in replays)} averaged ({date.today()}), every 1 m from the "
+               "start line; speed m/s")
     _, pts = trackgen.load(TRACK_JSON, CENTERLINE)
     geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), feats)
     road_l = [p[:2] for p in geo["polylines"]["road_l"]]
@@ -693,7 +701,7 @@ def ai_line(cfg, replay):
     pit = [(x, y, zfn(x, y), PIT_SPEED) for x, y in ai.resample([(x, y) for x, y in line], 1.0)]
     _write_csv(AI_PIT, pit, "x,y,z,speed", "Pit lane line: the yellow-lined lane at the entry, the paddock's west lane, "
                "the aisle between the boxes, the exit lane as driven in the replay; speed m/s")
-    print(f"ai line: {len(lap)} points, lap {lap_s:.3f} s -> {os.path.relpath(AI_LINE, ROOT)}; pit lane {len(pit)} "
+    print(f"ai line: {len(lap)} points from {len(laps_)} laps (best {lap_s:.3f} s) -> {os.path.relpath(AI_LINE, ROOT)}; pit lane {len(pit)} "
           f"points -> {os.path.relpath(AI_PIT, ROOT)}")
 
 
@@ -1010,7 +1018,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["import-osm", "fetch-ortho", "fit", "fetch-elevation", "fit-kerbs",
                                         "fetch-surroundings", "ai-line", "validate", "mod", "fbx", "all", "install"])
-    ap.add_argument("replay", nargs="?", help="ai-line: the .acreplay to take the fastest lap from")
+    ap.add_argument("replay", nargs="*", help="ai-line: the .acreplay files whose clean laps are averaged")
     ap.add_argument("--force", action="store_true", help="import-osm / fit: overwrite data/centerline.csv")
     args = ap.parse_args()
     with open(TRACK_JSON, encoding="utf-8") as f:
@@ -1028,7 +1036,7 @@ def main():
     if args.command == "fetch-surroundings":
         return fetch_surroundings(cfg)
     if args.command == "ai-line":
-        return ai_line(cfg, args.replay or sys.exit("ai-line needs the replay file"))
+        return ai_line(cfg, args.replay or sys.exit("ai-line needs the replay file(s)"))
     if args.command == "install":
         return install(cfg)
     geo = generate(cfg)

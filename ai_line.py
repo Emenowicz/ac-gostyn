@@ -17,6 +17,7 @@ Pure stdlib.
 import math
 import struct
 
+CURV_M = 5.0  # half the stretch of line a point's curvature is measured over [m]
 AC_HEIGHT_OFFSET = 0.30  # the car position AC records is this far above the road (pit box: 90.63 vs 90.33)
 
 
@@ -117,6 +118,48 @@ def best_lap(path, interval, line, step=1.0):
     return (b - a) * interval, resample(pts, step, closed=True)
 
 
+def all_laps(path, interval, line, step=1.0, slack=1.04):
+    """Every complete lap of the path without a reset in it and within `slack` x the fastest one (no spins, no laps
+    in traffic or from the pits): [(lap time, [(x, y, z, speed)] every `step` m from the line)]."""
+    cr = laps(path, interval, line)
+    out = []
+    for a, b in zip(cr, cr[1:]):
+        if any(math.dist(path[k][:2], path[k + 1][:2]) >= 3.0 for k in range(int(a), int(b) + 1)):
+            continue
+        pts = []
+        for k in range(math.ceil(a), math.floor(b) + 1):
+            p, q = path[max(k - 1, 0)], path[min(k + 1, len(path) - 1)]
+            pts.append((*path[k], math.dist(p[:2], q[:2]) / (2 * interval)))
+        out.append(((b - a) * interval, resample(pts, step, closed=True)))
+    if not out:
+        return out
+    best = min(t for t, _ in out)
+    return [(t, l) for t, l in out if t <= best * slack]
+
+
+def average_laps(laps_, smooth=2):
+    """Several laps -> one line: each point of the fastest lap averaged with the nearest point of every other lap
+    (searched near the same share of the lap), then a +-`smooth` point moving average. A single recorded lap carries
+    every steering correction of its driver; the AI copies them (twitches in corners) and slows for them -
+    averaging cancels the random ones and keeps the line."""
+    laps_ = sorted(laps_, key=lambda tl: tl[0])
+    ref = laps_[0][1]
+    n = len(ref)
+    acc = [list(p) for p in ref]
+    cnt = 1
+    for _, lap in laps_[1:]:
+        m = len(lap)
+        for i, p in enumerate(ref):
+            c = round(i * m / n)
+            j = min(((c + k) % m for k in range(-15, 16)), key=lambda j: math.dist(lap[j][:2], p[:2]))
+            for c_ in range(4):
+                acc[i][c_] += lap[j][c_]
+        cnt += 1
+    avg = [tuple(v / cnt for v in p) for p in acc]
+    return [tuple(sum(avg[(i + k) % n][c] for k in range(-smooth, smooth + 1)) / (2 * smooth + 1) for c in range(4))
+            for i in range(n)]
+
+
 def _edge_dist(p, line):
     best = math.inf
     for a, b in zip(line, line[1:]):
@@ -138,25 +181,37 @@ def write_ai(path, points, left=None, right=None, closed=True):
     out = [struct.pack("<4i", 7, n, 0, 0)]
     out += [struct.pack("<4fi", *P[i], cum[i], i) for i in range(n)]
     out.append(struct.pack("<i", n))
+    # curvature [1/m] from the plan direction's turn over +-CURV_M (a recorded path wobbles by centimetres: over
+    # +-2 m that made sweepers look like hairpins and the AI slow there), then a +-2 point moving average
+    hw = max(1, round(CURV_M / ((sum(seg) / n) or 1.0)))
+    raw = []
+    for i in range(n):
+        ia, ib = (i - hw) % n if closed else max(i - hw, 0), (i + hw) % n if closed else min(i + hw, n - 1)
+        pa, pc, pb = points[ia], points[i], points[ib]
+        h1 = math.atan2(pc[1] - pa[1], pc[0] - pa[0])
+        h2 = math.atan2(pb[1] - pc[1], pb[0] - pc[0])
+        arc = (math.dist(pa[:2], pc[:2]) + math.dist(pc[:2], pb[:2])) / 2 or 1.0
+        raw.append(((h2 - h1 + math.pi) % (2 * math.pi) - math.pi) / arc)
+    curv = [sum(raw[(i + k) % n] if closed else raw[min(max(i + k, 0), n - 1)] for k in range(-2, 3)) / 5 for i in range(n)]
     for i in range(n):
         a, b = P[(i - 1) % n] if (closed or i) else P[i], P[(i + 1) % n] if (closed or i < n - 1) else P[i]
         fx, fy, fz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
         fl = math.sqrt(fx * fx + fy * fy + fz * fz) or 1.0
         fwd = (fx / fl, fy / fl, fz / fl)
-        # curvature from the turn of the plan direction over +-2 points
-        p0, p1, p2 = points[(i - 2) % n], points[i], points[(i + 2) % n]
-        h1 = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
-        h2 = math.atan2(p2[1] - p1[1], p2[0] - p1[0])
-        dh = (h2 - h1 + math.pi) % (2 * math.pi) - math.pi
-        arc = (math.dist(p0[:2], p1[:2]) + math.dist(p1[:2], p2[:2])) / 2 or 1.0
-        radius = min(arc / abs(dh), 10000.0) if dh else 10000.0
+        dh = curv[i]  # + = left
+        radius = min(1.0 / abs(dh), 10000.0) if dh else 10000.0
         v = points[i][3]
-        dv = points[(i + 1) % n][3] - points[(i - 1) % n][3]
+        # longitudinal acceleration v dv/ds over +-2 points: brake pressure from the deceleration (~6 m/s2 = full,
+        # coasting and scrub under 0.5 m/s2 = none), as Kunos' files have it (partial, mean ~0.4 where on)
+        span = sum(seg[(i + k) % n] for k in range(-2, 2)) or 1.0
+        acc = v * (points[(i + 2) % n][3] - points[(i - 2) % n][3]) / span if closed or 2 <= i < n - 2 else 0.0
+        gas = 1.0 if acc > -0.3 else 0.0
+        brake = min(max((-acc - 0.5) / 5.5, 0.0), 1.0)
         sl = _edge_dist(points[i], left) if left else 3.0
         sr = _edge_dist(points[i], right) if right else 3.0
         grade = fy / (math.hypot(fx, fz) or 1.0)  # rise over run
         turn = 1.0 if dh > 0 else -1.0  # our plan: + = left turn; Kunos: lateral g + and direction +1 for left
-        out.append(struct.pack("<18f", v, 1.0 if dv >= 0 else 0.0, 1.0 if dv < -0.05 else 0.0,
+        out.append(struct.pack("<18f", v, gas, brake,
                                turn * v * v / radius / 9.81, radius, sl, sr, 0.0, turn, 0.0, 1.0, 0.0, seg[i], *fwd,
                                0.0, grade))
     out.append(struct.pack("<i", 0))
