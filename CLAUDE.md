@@ -76,6 +76,10 @@ material names in trackgen must exist in `blender_build.py` / `persistence.py`.
   `1WALL` (`collider` material), separate from the visible tyre stacks.
 - KN5 uses uint16 indices, so every object must stay under 65534 AC vertices (validation checks it). The tyre stacks
   are already split into `TYRES_*`, `_2`, `_3`... by `trackgen._chunks`; any new dense object needs the same.
+- **`1ROAD` stays one quad across per centreline sample.** A dense grid (0.5 m cells, ~70k triangles, tried for
+  asphalt bumps) made AC lose the asphalt for metres on the straights: the kart sank onto the terrain 5 cm below it
+  (`GRASS`, with its sine bumps) and was thrown into the air. Check a replay with the kart's height above `1ROAD`
+  (constant ~0.32 m on a good mesh) after any change to the road mesh.
 - Empties: `AC_START_n`, `AC_PIT_n`, `AC_TIME_0_L/R`, `AC_HOTLAP_START_0`.
 - `WALL` must never be defined in `SURFACES` (`build.py`): it is AC's built-in wall surface; defined there, `1WALL` /
   `2WALL` turn into ground (karts drive through tyre walls and up low ones). Surface grip was tuned by test drives on

@@ -373,6 +373,13 @@ assert abs(ex[0] - 10.0) < 1e-6 and abs(ex[4] - R) / R < 0.01, ex  # speed, radi
 assert ex[3] > 0 and ex[8] == 1.0, ex  # counter-clockwise ring = left turn: lateral g +, direction +1 (as Kunos)
 assert abs(sum(struct.unpack_from("<f", blob, 16 + 20 * 99 + 12)) - 2 * math.pi * R * 99 / 100) < 0.1  # distance
 
+# the asphalt: one quad across per sample (a dense 1ROAD made AC drop the kart onto the terrain below it)
+assert len(next(o for o in geo["objects"] if o["name"] == "1ROAD")["faces"]) == len(geo["samples"])
+gd = trackgen.build(cfg, pts, None, {**feats, "barriers": [], "road_lines": [
+    {"name": "d", "colour": "yellow", "width": 0.12, "dash": [1.0, 1.0], "points": [[R - 2, -8.0], [R - 2, 8.0]]}]})
+dashes = next(o for o in gd["objects"] if o["name"] == "LINES_YELLOW_ROAD")
+assert 7 <= len({round(v[1]) for v in dashes["verts"]}) <= 17, "a dashed line: pieces with gaps"
+
 # KN5 writer: a one-quad track + a start dummy round-trips through the layout ksEditor writes; AC axes (x, z, -y),
 # uv (u, -v), winding kept (face normal along the vertex normal), tangent orthogonal to the normal
 import kn5  # noqa: E402

@@ -65,12 +65,14 @@ OSM_WAYS = (378990687, 558923489)
 SURFACES = [
     dict(KEY="ROAD", FRICTION=0.87, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
          VIBRATION_GAIN=0, VIBRATION_LENGTH=0),
-    # striped kerbs: the 5 cm hump is in the geometry now, so only a light rumble on top (+ the kerb sound, wheel kick)
+    # striped kerbs: the 5 cm hump is in the geometry, but smooth - Kunos' kerbs rumble by their ridged meshes. So a
+    # physical rumble: a 3 mm sine every 0.5 m (one per red / yellow stripe), felt and heard with any controller, and
+    # the vibration as on magione's CURB (1.0 / 1.5; with 0.2 and no sine the project author felt nothing)
     dict(KEY="KERB", FRICTION=0.81, DAMPING=0, WAV="kerb.wav", WAV_PITCH=1.3, FF_EFFECT=1, DIRT_ADDITIVE=0,
-         IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0, VIBRATION_GAIN=0.2, VIBRATION_LENGTH=1.0),
+         IS_VALID_TRACK=1, SIN_HEIGHT=0.003, SIN_LENGTH=0.5, VIBRATION_GAIN=1.0, VIBRATION_LENGTH=1.5),
     # concrete pours (red / blue and grey) beside the asphalt: painted concrete, rumbles much less (project author)
     dict(KEY="APRON", FRICTION=0.79, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
-         VIBRATION_GAIN=0.1, VIBRATION_LENGTH=0.5),
+         VIBRATION_GAIN=0.3, VIBRATION_LENGTH=0.8),
     # the paddock and its lanes (1PIT): asphalt like the track, but pit lane (entry west, exit east, project author).
     # Not valid track: the exit joins the track ~40 m before the line (Kunos' pit exits are after it), so the first
     # crossing from the boxes made a 20 s "lap" the session's best; a lap through the paddock is now a cut

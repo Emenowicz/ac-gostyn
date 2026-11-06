@@ -1179,6 +1179,9 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
 
     every = [True] * n
     road_l, road_r = rows(half), rows([-h for h in half])
+    # one quad across per sample: keep it so. A dense grid (0.5 m cells, 70k triangles, for bumps) made AC lose the
+    # asphalt for metres on the straights - the kart sank onto the terrain 5 cm below (GRASS: 3 cm sine bumps) and
+    # was thrown up at 50-65 km/h (replays 2026-11-05/06); on this mesh it rides at a constant height
     objects = [_merge("1ROAD", "road", [_strip(road_r, road_l, every, False)])]
     # asphalt texture in plan (like the plates): along-track UVs squeeze it at the inside of a hairpin
     objects[0]["uvs"] = [(v[0] / ROAD_UV_M, v[1] / ROAD_UV_M) for v in objects[0]["verts"]]
