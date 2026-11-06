@@ -57,13 +57,14 @@ OSM_WAYS = (378990687, 558923489)
 
 # Kunos' magione (its TARMAC 0.97-1.0, KERB, CONCRETE, PEN-GRS) as the start. Lap times on a GX270 kart (Sodi RT10
 # GX270 mod, ad_sodi_rt10 - the track's rental karts are Caroli Stinger / Hammerhead, Rimo, Sodi GT4R, all Honda
-# GX270 ~10 HP, kartodrom-gostyn.pl/gokarty; record 50.434 s): at 0.99 the project author, by his own word a slow
-# driver, did 50.08 s on his 4th lap (2026-11-05) -> 0.95: 51.05 s, still too much grip to his feel (rental karts
-# on hard, worn tyres slide) -> 0.91: best 51.04 s, typical laps ~0.8 s slower, still too planted to his feel ->
-# tarmac and pit lane 0.87, kerbs and pours keeping their gap (its first drive, 68-72 s laps, was spoilt by a 25 deg
-# onboard FOV tried at the same time - the FOV, not the grip, was what felt wrong)
+# GX270 ~10 HP, kartodrom-gostyn.pl/gokarty; record 50.434 s): at 0.99 the project author, a slow driver by their
+# own word, did 50.08 s on their 4th lap (2026-11-05) -> 0.95: 51.05 s, still too much grip to their feel (rental
+# karts on hard, worn tyres slide) -> 0.91: best 51.04 s, typical laps ~0.8 s slower, still too planted -> 0.87,
+# kerbs and pours keeping their gap: the most realistic grip, but silent tyres. AC's tyre squeal follows the grip
+# (2026-11-06: none at 0.87, loud at magione's 0.97, best lap 49.90 s - under the record) -> tarmac and pit lane
+# 0.92: squeals, best 50.77 s, "better" (project author); kerbs and pours kept as driven
 SURFACES = [
-    dict(KEY="ROAD", FRICTION=0.87, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
+    dict(KEY="ROAD", FRICTION=0.92, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
          VIBRATION_GAIN=0, VIBRATION_LENGTH=0),
     # striped kerbs: the 5 cm hump is in the geometry, but smooth - Kunos' kerbs rumble by their ridged meshes. So a
     # physical rumble: a 3 mm sine every 0.5 m (one per red / yellow stripe), felt and heard with any controller, and
@@ -76,7 +77,7 @@ SURFACES = [
     # the paddock and its lanes (1PIT): asphalt like the track, but pit lane (entry west, exit east, project author).
     # Not valid track: the exit joins the track ~40 m before the line (Kunos' pit exits are after it), so the first
     # crossing from the boxes made a 20 s "lap" the session's best; a lap through the paddock is now a cut
-    dict(KEY="PIT", FRICTION=0.87, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=0, IS_PITLANE=1, SIN_HEIGHT=0,
+    dict(KEY="PIT", FRICTION=0.92, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=0, IS_PITLANE=1, SIN_HEIGHT=0,
          SIN_LENGTH=0, VIBRATION_GAIN=0, VIBRATION_LENGTH=0),
     dict(KEY="GRASS", FRICTION=0.6, DAMPING=0, WAV="grass.wav", DIRT_ADDITIVE=1, IS_VALID_TRACK=0, SIN_HEIGHT=0.03,
          SIN_LENGTH=0.5, VIBRATION_GAIN=0.2, VIBRATION_LENGTH=0.6),
