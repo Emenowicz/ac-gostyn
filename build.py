@@ -2,6 +2,7 @@
 
   python3 build.py import-osm [--force]   fetch centreline from OpenStreetMap -> data/centerline.csv
   python3 build.py fetch-ortho            download GUGiK orthophotos (terrain + sharper track area) -> build/cache/
+  python3 build.py fetch-trees            download CC0 tree models (Poly Haven) for the tree sprites -> build/cache/
   python3 build.py fit --force            snap centreline + per-point width to the asphalt on the orthophoto
   python3 build.py fetch-elevation        GUGiK NMT heights -> z in data/centerline.csv + data/elevation.csv
   python3 build.py fit-kerbs              measure each traced kerb's painted width on the orthophoto -> features.json
@@ -64,6 +65,8 @@ OSM_WAYS = (378990687, 558923489)
 # (2026-11-06: none at 0.87, loud at magione's 0.97, best lap 49.90 s - under the record) -> tarmac and pit lane
 # 0.92: squeals, best 50.77 s, "better" (project author); kerbs and pours kept as driven
 SURFACES = [
+    # no SIN on the asphalt: a texture of 0.3 and 1 mm every 0.3 m was not felt at all (project author, Simagic DD
+    # wheel; vertical acc on 1ROAD unchanged), and a regular sine is not what asphalt is (2026-11-06)
     dict(KEY="ROAD", FRICTION=0.92, DAMPING=0, DIRT_ADDITIVE=0, IS_VALID_TRACK=1, SIN_HEIGHT=0, SIN_LENGTH=0,
          VIBRATION_GAIN=0, VIBRATION_LENGTH=0),
     # striped kerbs: the 5 cm hump is in the geometry, but smooth - Kunos' kerbs rumble by their ridged meshes. So a
@@ -175,7 +178,7 @@ def fetch_elevation(cfg):
 
 
 FEATURES_MULTILINE = {"painted_lines", "painted_cross", "barriers", "kerbs", "extra_asphalt", "stands", "trees",
-                      "tyre_groups"}
+                      "tyre_groups", "cameras", "landmarks"}
 
 
 def write_features(feats):
@@ -220,6 +223,38 @@ def fetch(url, timeout=120):
     req = urllib.request.Request(url, headers={"User-Agent": "ac-gostyn-track-generator"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+# CC0 tree models (Poly Haven, polyhaven.com: public domain, no attribution needed), rendered by blender_build
+# (tree_bake.py) into the tree sprites; kind order = trackgen's tree kinds: two broadleaves, then the conifer (kind 3)
+TREE_MODELS = ("tree_small_02", "island_tree_01", "fir_tree_01")
+POLYHAVEN_RES = "1k"  # texture size inside the .blend: the sprites are 1024 px, the leaves far smaller than that
+
+
+def tree_model_paths():
+    """{asset: .blend path} of the tree models fetch-trees has downloaded (all of them, or none)."""
+    paths = {a: os.path.join(CACHE, "polyhaven", a, f"{a}_{POLYHAVEN_RES}.blend") for a in TREE_MODELS}
+    return paths if all(os.path.exists(p) for p in paths.values()) else {}
+
+
+def fetch_trees():
+    """Poly Haven .blend files of TREE_MODELS (+ their textures) -> build/cache/polyhaven/<asset>/ (~440 MB, once)."""
+    import hashlib
+    for asset in TREE_MODELS:
+        info = json.loads(fetch(f"https://api.polyhaven.com/files/{asset}"))["blend"][POLYHAVEN_RES]["blend"]
+        files = [(f"{asset}_{POLYHAVEN_RES}.blend", info)] + list(info.get("include", {}).items())
+        for rel, f in files:
+            path = os.path.join(CACHE, "polyhaven", asset, *rel.split("/"))
+            if os.path.exists(path) and os.path.getsize(path) == f["size"]:
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            data = fetch(f["url"], timeout=600)
+            if hashlib.md5(data).hexdigest() != f["md5"]:
+                sys.exit(f"{rel}: checksum mismatch - try again")
+            with open(path, "wb") as out:
+                out.write(data)
+            print(f"  {asset}/{rel} {len(data) / 2 ** 20:.1f} MB")
+    print(f"tree models -> build/cache/polyhaven/ ({', '.join(TREE_MODELS)})")
 
 
 def _bmp_rows(data):
@@ -586,7 +621,7 @@ def fetch_surroundings(cfg):
         except ValueError:
             poly = rect
         h = sorted(chm[k] for k in blob)[len(blob) // 2]
-        buildings.append({"points": [[round(x, 1), round(y, 1)] for x, y in poly], "height": round(h, 1)})
+        buildings.append({"points": [[round(x, 1), round(y, 1)] for x, y in poly], "height": round(h, 1), "src": "dsm"})
 
     # trees outside the terrain: crown tops, highest first, >= 4 m apart
     cand = sorted((k for k in range(nx * ny) if cls[k] == VEG and chm[k] > 3.0 and not inside(xs[k % nx], ys[k // nx])),
@@ -631,12 +666,209 @@ def fetch_surroundings(cfg):
                     "radius, height] outside the terrain extent; buildings = footprint + height (median of the "
                     "surface model over the ground). Local metres as in centerline.csv.",
            "extent": list(ext), "cell": coarse, "ground": ground, "trees": trees, "buildings": buildings}
+    fetch_buildings(cfg, out)
+    _write_surroundings(out)
+    print(f"surroundings: {len(out['trees'])} trees, {len(out['buildings'])} buildings -> {os.path.relpath(SURROUNDINGS, ROOT)}")
+
+
+def _write_surroundings(out):
     with open(SURROUNDINGS, "w", encoding="utf-8") as f:
         f.write("{\n" + ",\n".join(
             f'  "{k}": ' + (("[\n    " + ",\n    ".join(json.dumps(v) for v in out[k]) + "\n  ]")
                             if k in ("ground", "trees", "buildings") else json.dumps(out[k], ensure_ascii=False))
             for k in out) + "\n}\n")
-    print(f"surroundings: {len(trees)} trees, {len(buildings)} buildings -> {os.path.relpath(SURROUNDINGS, ROOT)}")
+
+
+ROOF_FIT = 0.75  # an outline overlapping a rectangle of its own area this well (intersection / union) becomes that
+#                  rectangle, with a pitched roof if it has one; the rest (L-shapes, long blocks) stay, with a flat roof
+
+
+def _area_rect(poly):
+    """The rectangle of the polygon's area best overlapping it: (4 corners counter-clockwise, the first side the long
+    one; intersection over union). Its middle, direction and proportions come from the polygon's moments, the
+    direction also tried as that of the smallest enclosing rectangle."""
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    step = max(0.5, math.sqrt((max(xs) - min(xs)) * (max(ys) - min(ys))) / 40)
+    pts = [(min(xs) + (i + 0.5) * step, min(ys) + (j + 0.5) * step) for i in range(int((max(xs) - min(xs)) / step) + 1)
+           for j in range(int((max(ys) - min(ys)) / step) + 1)]
+    pts = [p for p in pts if trackgen._in_poly(p, poly)]
+    n, area = len(pts), len(pts) * step * step
+    mx, my = sum(p[0] for p in pts) / n, sum(p[1] for p in pts) / n
+    sxx, syy = sum((p[0] - mx) ** 2 for p in pts) / n, sum((p[1] - my) ** 2 for p in pts) / n
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in pts) / n
+    r = _min_rect(poly)
+    best = None
+    for ang in (0.5 * math.atan2(2 * sxy, sxx - syy), math.atan2(r[1][1] - r[0][1], r[1][0] - r[0][0]),
+                math.atan2(r[2][1] - r[1][1], r[2][0] - r[1][0])):
+        c, s = math.cos(ang), math.sin(ang)
+        us, vs = [(p[0] - mx) * c + (p[1] - my) * s for p in pts], [(p[1] - my) * c - (p[0] - mx) * s for p in pts]
+        ratio = math.sqrt(sum(u * u for u in us) / (sum(v * v for v in vs) or 1e-9))
+        if ratio < 1:
+            continue
+        L = math.sqrt(area * ratio)
+        W = area / L
+        hit = sum(abs(u) <= L / 2 and abs(v) <= W / 2 for u, v in zip(us, vs)) * step * step
+        iou = hit / (2 * area - hit)
+        if best is None or iou > best[1]:
+            best = ([(mx + u * c - v * s, my + u * s + v * c) for u, v in
+                     ((-L / 2, -W / 2), (L / 2, -W / 2), (L / 2, W / 2), (-L / 2, W / 2))], iou)
+    return best
+
+
+def fetch_buildings(cfg, sur):
+    """sur["buildings"] (surroundings.json) from the building outlines in OpenStreetMap (its API's map extract, cached
+    in build/cache/osm_map.json) and the GUGiK surface model at 2 m: height = median of the surface over the ground;
+    outlines under 12 m2, with nothing standing there (< 1.8 m), near the track or modelled in features.json are left
+    out; compact buildings the surface model shows where OSM has none stay ("src": "dsm"). Over a (nearly) rectangular
+    outline the heights are fitted with a flat, a gable (ridge along either side), a
+    hip and a lean-to roof; the best one that beats flat clearly gives the building "roof": {"kind", "eave", "ridge"}
+    (m over the ground at its corners), "points" being then its rectangle, the first side along the ridge (lean-to:
+    along the low eave). Trees standing in a building are dropped."""
+    from array import array
+    from collections import Counter
+    ext = sur["extent"]
+    path = os.path.join(CACHE, "osm_map.json")
+    if not os.path.exists(path):
+        (la, lo), (lb, lp) = to_latlon(cfg, *ext[:2]), to_latlon(cfg, *ext[2:])
+        data = fetch(f"https://api.openstreetmap.org/api/0.6/map.json?bbox={lo:.5f},{la:.5f},{lp:.5f},{lb:.5f}")
+        with open(path, "wb") as f:
+            f.write(data)
+    with open(path, encoding="utf-8") as f:
+        elements = json.load(f)["elements"]
+    nodes = {e["id"]: to_local(cfg, e["lat"], e["lon"]) for e in elements if e["type"] == "node"}
+    with open(os.path.join(CACHE, "dtm_far.json")) as f:
+        bbox = json.load(f)["key"]["bbox"]
+    dtm = (*_fetch_wcs(DTM_WCS, bbox, 2.0, "dtm_far"), 2.0)
+    dsm = (*_fetch_wcs(DSM_WCS, bbox, 2.0, "dsm_far"), 2.0)
+
+    def sample(grid, x, y):
+        g, gx, gy, cell = grid
+        n, e = to_pl1992(*to_latlon(cfg, x, y))
+        fi, fj = (e - bbox[0]) / cell - 0.5, (n - bbox[1]) / cell - 0.5
+        i, j = min(max(int(fi), 0), gx - 2), min(max(int(fj), 0), gy - 2)
+        a, b, k = fi - i, fj - j, j * gx + i
+        return (g[k] * (1 - a) + g[k + 1] * a) * (1 - b) + (g[k + gx] * (1 - a) + g[k + gx + 1] * a) * b
+
+    def line(obs):  # least squares z = a - s t, twice: chimneys, dormers, a crown over the roof left out the second time
+        for _ in range(2):
+            n, mt, mz = len(obs), sum(o[0] for o in obs) / len(obs), sum(o[1] for o in obs) / len(obs)
+            s = -sum((t - mt) * (z - mz) for t, z in obs) / (sum((t - mt) ** 2 for t, _ in obs) or 1.0)
+            err = sorted((abs(z - mz + s * (t - mt)), t, z) for t, z in obs)
+            obs = [(t, z) for _, t, z in err[:max(6, int(0.88 * n))]]
+        return math.sqrt(sum(e[0] ** 2 for e in err) / n), mz + s * mt, s
+
+    _, track = trackgen.load(TRACK_JSON, CENTERLINE)
+    modelled = [b["footprint"] for b in (trackgen.load_features(FEATURES) or {}).get("buildings", [])]
+    marks = [m["footprint"] for m in (trackgen.load_features(FEATURES) or {}).get("landmarks", []) if "footprint" in m]
+    kinds, out = Counter(), []
+    outlines = [(_simplify([nodes[i] for i in e["nodes"][:-1]], 0.3), None) for e in elements
+                if e["type"] == "way" and "building" in e.get("tags", {}) and e["nodes"][0] == e["nodes"][-1]]
+    osm = [(sum(p[0] for p in q) / len(q), sum(p[1] for p in q) / len(q), q) for q, _ in outlines]
+    for b in sur["buildings"]:  # found in the surface model, unknown to OSM (a warehouse by the south-west corner...):
+        if b.get("src") != "dsm":  # only compact ones, the ragged are shrubs
+            continue
+        rect, iou = _area_rect(b["points"])
+        near = [q for x, y, q in osm if math.dist((x, y), rect[0]) < 100]
+        spots = [(rect[0][0] + i / 8 * (rect[1][0] - rect[0][0]) + j / 8 * (rect[3][0] - rect[0][0]),
+                  rect[0][1] + i / 8 * (rect[1][1] - rect[0][1]) + j / 8 * (rect[3][1] - rect[0][1]))
+                 for i in range(9) for j in range(9)]
+        if iou >= ROOF_FIT and math.dist(rect[0], rect[1]) * math.dist(rect[1], rect[2]) >= 40 and not any(
+                trackgen._in_poly(p, q) for p in spots for q in near):
+            outlines.append((rect, "dsm"))
+    for poly, src in outlines:
+        area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(poly, poly[1:] + poly[:1])) / 2
+        if area < 0:
+            poly, area = poly[::-1], -area
+        cx, cy = sum(p[0] for p in poly) / len(poly), sum(p[1] for p in poly) / len(poly)
+        if len(poly) < 4 or area < 12 or not all(ext[0] < x < ext[2] and ext[1] < y < ext[3] for x, y in poly):
+            continue
+        if min(math.dist((cx, cy), q[:2]) for q in track) < 15 or any(
+                trackgen._in_poly((cx, cy), fp) or min(math.dist((cx, cy), q) for q in fp) < 12 for fp in modelled):
+            kinds["left out: near the track"] += 1
+            continue
+        if any(trackgen._in_poly((sum(p[0] for p in fp) / 4, sum(p[1] for p in fp) / 4), poly) for fp in marks):
+            kinds["left out: a landmark"] += 1  # the church: modelled in features.json
+            continue
+        xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+        step = max(0.7, math.sqrt(area) / 25)
+        inside = [(min(xs) + (i + 0.5) * step, min(ys) + (j + 0.5) * step)
+                  for i in range(int((max(xs) - min(xs)) / step) + 1) for j in range(int((max(ys) - min(ys)) / step) + 1)]
+        zs = sorted(z for z in (sample(dsm, *p) for p in inside if trackgen._in_poly(p, poly)) if z == z)
+        base = sum(sample(dtm, *p) for p in poly) / len(poly)
+        if len(zs) < 6 or base != base or zs[len(zs) // 2] - base < 1.8:
+            kinds["left out: nothing standing"] += 1
+            continue
+        b = {"points": [[round(c, 1) for c in p] for p in poly], "height": round(zs[len(zs) // 2] - base, 1)}
+        if src:
+            b["src"] = src
+            kinds["from the surface model"] += 1
+        out.append(b)
+        try:
+            trackgen._triangulate([tuple(p) for p in b["points"]])
+        except ValueError:
+            b["points"] = [[round(c, 1) for c in p] for p in _min_rect(poly)]
+        rect, iou = _area_rect(poly)
+        if iou < ROOF_FIT:
+            kinds["flat (not a rectangle)"] += 1
+            continue
+        L, W = math.dist(rect[0], rect[1]), math.dist(rect[1], rect[2])
+        (ox, oy), ux, uy = rect[0], (rect[1][0] - rect[0][0]) / L, (rect[1][1] - rect[0][1]) / L
+        obs, m = [], min(1.2, W / 6)  # m: in from the walls, where the model already slopes down to the ground
+        nu, nv = max(4, round(L / 0.8)), max(4, round(W / 0.8))
+        for i in range(nu):
+            for j in range(nv):  # u, v from the middle
+                u, v = (i / (nu - 1) - 0.5) * (L - 2 * m), (j / (nv - 1) - 0.5) * (W - 2 * m)
+                s, t = u + L / 2, v + W / 2
+                z = sample(dsm, ox + s * ux - t * uy, oy + s * uy + t * ux)
+                if z == z and z - base > 1.5:
+                    obs.append((u, v, z))
+        if len(obs) < 9:
+            kinds["flat"] += 1
+            continue
+        flat = line([(0.0, o[2]) for o in obs])[0]
+        fits = {"gable": (line([(abs(o[1]), o[2]) for o in obs]), W / 2),
+                "gable_across": (line([(abs(o[0]), o[2]) for o in obs]), L / 2),
+                "hip": (line([(max(abs(o[1]), abs(o[0]) - (L - W) / 2), o[2]) for o in obs]), W / 2),
+                "lean": (line([(o[1], o[2]) for o in obs]), W / 2),
+                "lean_across": (line([(o[0], o[2]) for o in obs]), L / 2)}
+        kind = min((k for k, ((_, _, s), half) in fits.items() if 0.1 <= (abs(s) if "lean" in k else s) <= 1.6),
+                   key=lambda k: fits[k][0][0] * (1.1 if k == "hip" else 1.0), default=None)
+        if kind is None or fits[kind][0][0] > 0.7 * flat:
+            kinds["flat"] += 1
+            continue
+        (_, a, s), half = fits[kind]
+        lo, hi = (a - abs(s) * half, a + abs(s) * half) if "lean" in kind else (a - s * half, a)
+        eave, ridge = max(lo - base, 2.0), hi - base
+        if ridge - eave < 0.5:
+            kinds["flat"] += 1
+            continue
+        pts = [[round(c, 1) for c in p] for p in rect]
+        if kind == "lean":
+            pts = pts if s < 0 else pts[2:] + pts[:2]  # v grows from the first side: z up along v when s < 0
+        elif kind == "lean_across":  # low at u = -L/2 (side 3) when s < 0, else at side 1
+            pts = pts[3:] + pts[:3] if s < 0 else pts[1:] + pts[:1]
+        elif kind == "gable_across":
+            pts = pts[1:] + pts[:1]
+        b["points"], b["roof"] = pts, {"kind": kind.split("_")[0], "eave": round(eave, 1), "ridge": round(ridge, 1)}
+        kinds[b["roof"]["kind"]] += 1
+    boxes = [(min(p[0] for p in b["points"]), min(p[1] for p in b["points"]), max(p[0] for p in b["points"]),
+              max(p[1] for p in b["points"]), b["points"]) for b in out]
+    before = len(sur["trees"])
+    sur["trees"] = [t for t in sur["trees"] if not any(x0 < t[0] < x1 and y0 < t[1] < y1 and trackgen._in_poly(t[:2], q)
+                                                       for x0, y0, x1, y1, q in boxes)]
+    sur["buildings"] = out
+    note = (" Buildings: outlines (c) OpenStreetMap contributors, ODbL; heights and roof shapes fitted to the GUGiK surface "
+            "model at 2 m (build.py fetch-buildings).")
+    sur["_note"] = sur["_note"].replace(note, "") + note
+    print(f"{len(out)} buildings, {before - len(sur['trees'])} trees in them dropped; roofs: "
+          + ", ".join(f"{n} {k}" for k, n in kinds.most_common()))
+
+
+def fetch_buildings_command(cfg):
+    with open(SURROUNDINGS, encoding="utf-8") as f:
+        sur = json.load(f)
+    fetch_buildings(cfg, sur)
+    _write_surroundings(sur)
 
 
 def _write_csv(path, rows, header, note):
@@ -820,7 +1052,8 @@ def generate(cfg):
         json.dump({"objects": geo["objects"], "empties": geo["empties"],
                    "photo": os.path.join(CACHE, "ortho.bmp") if photo else None,
                    "photo_near": os.path.join(CACHE, "ortho_near.bmp") if photo and near else None,
-                   "photo_far": os.path.join(CACHE, "ortho_far.bmp") if photo and far and sur else None}, f)
+                   "photo_far": os.path.join(CACHE, "ortho_far.bmp") if photo and far and sur else None,
+                   "tree_models": tree_model_paths(), "cache": CACHE}, f)
     write_preview(geo, os.path.join(BUILD, "preview.svg"))
     if os.path.exists(os.path.join(CACHE, "ortho.json")):
         write_ortho_overlay(geo, pts, os.path.join(BUILD, "ortho_overlay.svg"))
@@ -906,10 +1139,26 @@ def write_ortho_overlay(geo, pts, path):
                 f'{image}{"".join(el)}</svg>')
 
 
+# Custom Shaders Patch settings for the track (extension/ext_config.ini; the game without CSP ignores it). GrassFX:
+# 3D grass on the photo terrain, by CSP's default colour mask only where the photo is green (not on the paved yard,
+# sand or bare soil), and not under what lies on the terrain; short, cut and tidy as in CSP's own config for Kunos'
+# magione (extension/config/tracks/loaded/magione.ini). Keys: cup.acstuff.club/docs/csp/tracks/grass-fx
+EXT_CONFIG = {"GRASS_FX": {
+    "GRASS_MATERIALS": "ortho_near, ortho",
+    "OCCLUDING_MATERIALS": "road, kerb, kerb_apron, kerb_apron_red, kerb_concrete, concrete, paint_white, paint_mint, "
+                           "paint_blue, paint_yellow, chequer, tyre_red, tyre_yellow, tyre_black, roof, roof_red",
+    "SHAPE_SIZE": 0.8, "SHAPE_CUT": 1, "SHAPE_TIDY": 1}}
+
+
 def write_mod(cfg, geo):
     track = os.path.join(BUILD, "content", "tracks", cfg["folder"])
     os.makedirs(os.path.join(track, "data"), exist_ok=True)
     os.makedirs(os.path.join(track, "ui"), exist_ok=True)
+    os.makedirs(os.path.join(track, "extension"), exist_ok=True)
+    with open(os.path.join(track, "extension", "ext_config.ini"), "w") as f:
+        f.write("; Custom Shaders Patch settings, written by build.py (EXT_CONFIG)\n")
+        for section, keys in EXT_CONFIG.items():
+            f.write(f"\n[{section}]\n" + "".join(f"{k} = {v}\n" for k, v in keys.items()))
     with open(os.path.join(track, "models.ini"), "w") as f:
         f.write(f"[MODEL_0]\nFILE={cfg['folder']}.kn5\nPOSITION=0,0,0\nROTATION=0,0,0\n")
     with open(os.path.join(track, "data", "surfaces.ini"), "w") as f:
@@ -924,7 +1173,7 @@ def write_mod(cfg, geo):
         "name": cfg["name"],
         "description": f"Kartodrom Gostyń (built {cfg['year']}). Work in progress - centreline, widths, kerbs and "
                        "tyre barriers measured on the GUGiK orthophoto, elevation from the GUGiK terrain model; physics "
-                       "placeholders. Orthophoto and terrain (c) GUGiK; initial centreline (c) OpenStreetMap contributors, ODbL.",
+                       "placeholders. Orthophoto and terrain (c) GUGiK; initial centreline and buildings (c) OpenStreetMap contributors, ODbL.",
         "tags": ["karting", "circuit", "poland", "wip"],
         "geotags": [f"{lat:.5f}", f"{lon:.5f}"],
         "country": cfg["country"], "city": cfg["city"],
@@ -936,7 +1185,9 @@ def write_mod(cfg, geo):
     with open(os.path.join(track, "ui", "ui_track.json"), "w", encoding="utf-8") as f:
         json.dump(ui, f, ensure_ascii=False, indent=2)
     write_outline(geo, os.path.join(track, "ui", "outline.png"))
+    write_map(geo, track)
     write_ai(cfg, geo, track)
+    write_cameras(geo, track)
     print(f"mod -> {os.path.relpath(track, ROOT)}")
 
 
@@ -966,10 +1217,105 @@ def write_outline(geo, path, size=600, line_px=9, ss=3):
         for x in range(size):
             a = sum(cover[(y * ss + j) * big + x * ss + i] for j in range(ss) for i in range(ss)) * 255 // (ss * ss)
             raw += bytes((255, 255, 255, a))
+    _write_png(path, size, size, raw)
+
+
+def _write_png(path, w, h, raw):
+    """RGBA PNG from filter-0 scanlines (pure stdlib)."""
     chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
     with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
                 + chunk(b"IDAT", zlib.compress(bytes(raw), 9)) + chunk(b"IEND", b""))
+
+
+MAP_MARGIN = 20  # px round the track, as Kunos
+MAP_SCALE = 0.5  # metres per px: Kunos use 1 (or more) on tracks of several km, the kart track would be 230 px wide
+
+
+def write_map(geo, track, line_m=5.0, edge_m=1.5, ss=3):
+    """map.png + data/map.ini, the map the game's apps draw the karts on: the centreline white with a black edge on
+    transparency (as Kunos'), north up. A car at AC (x, z) is drawn at px ((x + X_OFFSET) / SCALE_FACTOR,
+    (z + Z_OFFSET) / SCALE_FACTOR), checked on Kunos' spa (scale 1.3); AC z = -y of ours."""
+    sm = [(p[0], -p[1]) for p in geo["samples"]]
+    (x0, x1), (z0, z1) = ((min(p[k] for p in sm), max(p[k] for p in sm)) for k in (0, 1))
+    ox, oz = MAP_MARGIN * MAP_SCALE - x0, MAP_MARGIN * MAP_SCALE - z0
+    w, h = (math.ceil((b - a) / MAP_SCALE) + 2 * MAP_MARGIN for a, b in ((x0, x1), (z0, z1)))
+    bw, bh, k = w * ss, h * ss, ss / MAP_SCALE
+    r_in, r_out = line_m / 2 * k, (line_m / 2 + edge_m) * k
+    near = [r_out + 1] * (bw * bh)  # distance to the line, where it is under r_out
+    for a, b in zip(sm, sm[1:] + sm[:1]):  # samples are ~1 m apart
+        ax, ay, bx, by = (a[0] + ox) * k, (a[1] + oz) * k, (b[0] + ox) * k, (b[1] + oz) * k
+        dx, dy = bx - ax, by - ay
+        q = dx * dx + dy * dy or 1.0
+        for py in range(max(0, int(min(ay, by) - r_out)), min(bh, int(max(ay, by) + r_out) + 2)):
+            for px in range(max(0, int(min(ax, bx) - r_out)), min(bw, int(max(ax, bx) + r_out) + 2)):
+                cx, cy = px + 0.5 - ax, py + 0.5 - ay
+                t = min(1.0, max(0.0, (cx * dx + cy * dy) / q))
+                d = math.hypot(cx - t * dx, cy - t * dy)
+                if d < near[py * bw + px]:
+                    near[py * bw + px] = d
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)
+        for x in range(w):
+            ds = [near[(y * ss + j) * bw + x * ss + i] for j in range(ss) for i in range(ss)]
+            out = sum(d <= r_out for d in ds)
+            grey = 255 * sum(d <= r_in for d in ds) // out if out else 0
+            raw += bytes((grey, grey, grey, 255 * out // (ss * ss)))
+    _write_png(os.path.join(track, "map.png"), w, h, raw)
+    ini = dict(WIDTH=w, HEIGHT=h, MARGIN=MAP_MARGIN, SCALE_FACTOR=MAP_SCALE, MAX_SIZE=1600, X_OFFSET=f"{ox:.3f}",
+               Z_OFFSET=f"{oz:.3f}", DRAWING_SIZE=10)
+    with open(os.path.join(track, "data", "map.ini"), "w") as f:
+        f.write("[PARAMETERS]\n" + "".join(f"{key}={v}\n" for key, v in ini.items()))
+
+
+CAMERA_FRAME_M = (6.0, 8.0)  # height of the picture at the kart, nearest / farthest: the FOVs follow (vertical, deg)
+CAMERA_KEYS = dict(SHADOW_SPLIT0=30, SHADOW_SPLIT1=80, SHADOW_SPLIT2=250, NEAR_PLANE=0.5, FAR_PLANE=5000, MIN_EXPOSURE=0,
+                   MAX_EXPOSURE=10000, DOF_FACTOR=1, DOF_RANGE=250, DOF_FOCUS=20, DOF_MANUAL=0, SPLINE="",
+                   SPLINE_ROTATION=0, FOV_GAMMA=0.5, SPLINE_ANIMATION_LENGTH=10, IS_FIXED=0)  # as Kunos' TV cameras
+
+
+def camera_sections(geo, cameras, line):
+    """features.json "cameras" -> the [CAMERA_n] sections (dicts) of data/cameras.ini. Each camera takes the kart from
+    `from_m` metres after the start line (along `line`, the AI line: AC's lap position) to the next one's. It stands
+    `height` m over the ground at `at` and follows the kart; FORWARD (its rest direction) is the middle of its stretch."""
+    ground = [v for o in geo["objects"] if o["name"].endswith("GRASS") for v in o["verts"]]
+    cum = [0.0]
+    for a, b in zip(line, line[1:] + line[:1]):
+        cum.append(cum[-1] + math.dist(a[:2], b[:2]))
+    total = cum.pop()
+    cams, out = sorted(cameras, key=lambda c: c["from_m"]), []
+    if cams and (cams[0]["from_m"] != 0 or cams[-1]["from_m"] >= total):
+        sys.exit("features.json cameras: the first needs from_m 0, the last one inside the lap")
+    ends = [c["from_m"] for c in cams[1:]] + [total]
+    for c, end in zip(cams, ends):
+        x, y = c["at"]
+        z = min(ground, key=lambda v: math.dist(v[:2], (x, y)))[2] + c["height"]
+        part = [p for p, s in zip(line, cum) if c["from_m"] <= s <= end]
+        dist = [math.dist(p[:3], (x, y, z)) for p in part]
+        mid = part[len(part) // 2]
+        f = [(m - n) / math.dist(mid[:3], (x, y, z)) for m, n in zip(mid[:3], (x, y, z))]
+        flat = math.hypot(f[0], f[1])
+        up = (-f[0] * f[2] / flat, -f[1] * f[2] / flat, flat)
+        fov = [math.degrees(2 * math.atan(size / 2 / d)) for size, d in zip(CAMERA_FRAME_M, (min(dist), max(dist)))]
+        ac = lambda p: " ,".join(f"{v:.6g}" for v in (p[0], p[2], -p[1]))
+        out.append(dict(NAME=c["name"], POSITION=ac((x, y, z)), FORWARD=ac(f), UP=ac(up), MIN_FOV=f"{min(fov):.1f}",
+                        MAX_FOV=f"{max(fov):.1f}", IN_POINT=f"{c['from_m'] / total:.6f}", OUT_POINT=f"{end / total:.6f}",
+                        **CAMERA_KEYS))
+    return out
+
+
+def write_cameras(geo, track):
+    """data/cameras.ini: the TV cameras of replays (and of the AI's cars while you watch)."""
+    cams = (trackgen.load_features(FEATURES) or {}).get("cameras")
+    if not cams or not os.path.exists(AI_LINE):
+        return
+    secs = camera_sections(geo, cams, _read_csv(AI_LINE))
+    with open(os.path.join(track, "data", "cameras.ini"), "w") as f:
+        f.write(f"[HEADER]\nVERSION=3\nCAMERA_COUNT={len(secs)}\nSET_NAME=TV 1\n")
+        for i, s in enumerate(secs):
+            f.write(f"\n[CAMERA_{i}]\n" + "".join(f"{k}={v}\n" for k, v in s.items()))
+    print(f"cameras -> {len(secs)}")
 
 
 def blender_exe():
@@ -1019,8 +1365,8 @@ def install(cfg):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["import-osm", "fetch-ortho", "fit", "fetch-elevation", "fit-kerbs",
-                                        "fetch-surroundings", "ai-line", "validate", "mod", "fbx", "all", "install"])
+    ap.add_argument("command", choices=["import-osm", "fetch-ortho", "fetch-trees", "fit", "fetch-elevation", "fit-kerbs",
+                                        "fetch-surroundings", "fetch-buildings", "ai-line", "validate", "mod", "fbx", "all", "install"])
     ap.add_argument("replay", nargs="*", help="ai-line: the .acreplay files whose clean laps are averaged")
     ap.add_argument("--force", action="store_true", help="import-osm / fit: overwrite data/centerline.csv")
     args = ap.parse_args()
@@ -1030,6 +1376,8 @@ def main():
         return import_osm(cfg, args.force)
     if args.command == "fetch-ortho":
         return fetch_ortho(cfg)
+    if args.command == "fetch-trees":
+        return fetch_trees()
     if args.command == "fit":
         return fit_centreline(cfg, args.force)
     if args.command == "fetch-elevation":
@@ -1038,6 +1386,8 @@ def main():
         return fit_kerbs(cfg)
     if args.command == "fetch-surroundings":
         return fetch_surroundings(cfg)
+    if args.command == "fetch-buildings":
+        return fetch_buildings_command(cfg)
     if args.command == "ai-line":
         return ai_line(cfg, args.replay or sys.exit("ai-line needs the replay file(s)"))
     if args.command == "install":

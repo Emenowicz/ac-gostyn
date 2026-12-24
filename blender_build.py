@@ -4,6 +4,7 @@ blender -b --factory-startup -P blender_build.py -- build/mesh.json build/fbx/tr
 (the optional third path renders the AC menu preview after the export)
 """
 import json
+import math
 import os
 import sys
 
@@ -17,8 +18,8 @@ with open(src) as f:
 # Road, concrete, kerbs and lines get procedural textures + normal maps (textures.py). What is left here is flat:
 COLORS = {"grass": (0.18, 0.40, 0.12), "ground": (0.22, 0.36, 0.15)}
 INVISIBLE = {"collider"}  # fully transparent (alpha 0): collision-only objects, shader ksPerPixelAT in ksEditor
-ALPHA_TEXTURES = {"tree": lambda: textures.tree_atlas(), "fence": lambda: textures.fence_mesh(),
-                  "fence_wire": lambda: textures.fence_wire()}  # cut out (alpha test)
+ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "fence": lambda: textures.fence_mesh(),
+                  "fence_wire": lambda: textures.fence_wire(), "road_text": lambda: textures.road_text()}  # cut out (alpha test)
 PHOTOS = ("ortho", "ortho_near")  # orthophotos: + mask and detail textures (ksMultilayer in ksEditor)
 MATTE = set(PHOTOS) | {"grass", "ground", "ortho_far"}
 # the wide photo round the terrain (surroundings: distant ground and roofs) - far away, so no mask or detail layers
@@ -32,8 +33,9 @@ RED, YELLOW = (0.72, 0.07, 0.06), (0.93, 0.72, 0.08)
 STRIPES = {}  # stripes per tile, axis (0 = u / image x, 1 = v / image y)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import persistence  # noqa: E402
 import textures  # noqa: E402  (numpy, bundled with Blender)
-from trackgen import ROAD_UV_M, SMOOTH_MATERIALS  # noqa: E402
+from trackgen import ROAD_NAMES, ROAD_UV_M, SMOOTH_MATERIALS  # noqa: E402
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -78,6 +80,37 @@ def load_photo(key):
     return _photos[key]
 
 
+def healed_photo(img):
+    """A copy of the sharp photo with the ground beside the track cleaned (textures.heal_verge); the original stays for
+    the asphalt's brightness map."""
+    import numpy as np
+    with open(os.path.splitext(data["photo_near"])[0] + ".json") as f:
+        (ua, ub, uc), (va, vb, vc) = json.load(f)["uv"]
+    w, h = img.size
+    px = np.empty(w * h * 4, np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(h, w, 4)
+    hard = np.zeros((h, w), bool)
+    for o in data["objects"]:
+        if o["name"] in ROAD_NAMES + ("2ROAD", "1PIT") or o["name"].endswith(("KERB", "APRON")):
+            P = [((ua * x + ub * y + uc) * w - 0.5, (va * x + vb * y + vc) * h - 0.5) for x, y, _ in o["verts"]]
+            for face in o["faces"]:
+                for k in range(1, len(face) - 1):
+                    (x0, y0), (x1, y1), (x2, y2) = (P[face[i]] for i in (0, k, k + 1))
+                    i0, i1 = max(0, math.floor(min(x0, x1, x2))), min(w - 1, math.ceil(max(x0, x1, x2)))
+                    j0, j1 = max(0, math.floor(min(y0, y1, y2))), min(h - 1, math.ceil(max(y0, y1, y2)))
+                    if i1 < i0 or j1 < j0:
+                        continue
+                    X, Y = np.meshgrid(np.arange(i0, i1 + 1), np.arange(j0, j1 + 1))
+                    e = [(bx - ax) * (Y - ay) - (by - ay) * (X - ax) for ax, ay, bx, by in
+                         ((x0, y0, x1, y1), (x1, y1, x2, y2), (x2, y2, x0, y0))]
+                    hard[j0:j1 + 1, i0:i1 + 1] |= ((e[0] >= 0) & (e[1] >= 0) & (e[2] >= 0)) | ((e[0] <= 0) & (e[1] <= 0) & (e[2] <= 0))
+    px[..., :3] = textures.heal_verge(px[..., :3], hard, (math.hypot(ua, ub) * w + math.hypot(va, vb) * h) / 2)
+    out_ = bpy.data.images.new("ortho_near", w, h)
+    out_.pixels.foreach_set(px.astype(np.float32).ravel())
+    return out_
+
+
 def photo_mask(name, img):
     """<name>_mask.png next to the photo (R = grass, G = bare soil; half the photo's resolution is plenty)."""
     import numpy as np
@@ -97,7 +130,7 @@ def road_macro():
     w, h = img.size
     px = np.empty(w * h * 4, np.float32)
     img.pixels.foreach_get(px)
-    uvs = [uv for o in data["objects"] if o["name"] in ("1ROAD", "2ROAD") for uv in o["uvs"]]
+    uvs = [uv for o in data["objects"] if o["name"] in ROAD_NAMES + ("2ROAD",) for uv in o["uvs"]]
     ref = tuple(np.clip(np.array([[int(v * h) for _, v in uvs], [int(u * w) for u, _ in uvs]]), 0, h - 1))
     ratio = textures.asphalt_macro(px.reshape(h, w, 4)[..., :3], ref_px=ref)  # 1 = the track's median asphalt
     macro = save_image("road_macro", np.repeat((MACRO_GREY * ratio)[..., None], 3, axis=2))
@@ -106,6 +139,17 @@ def road_macro():
     tile = (save_image("road", albedo), save_image("road_nm", textures.normal_map(height, strength), "Non-Color"))
     textures.write_png(os.path.join(texdir, "mask_r.png"), np.tile([1.0, 0, 0, 0], (4, 4, 1)))
     return macro, tile
+
+
+def tree_atlas():
+    """The tree sprites: rendered from the CC0 tree models (tree_bake.py, cached) once build.py fetch-trees has
+    downloaded them, else the procedural ones (textures.tree_atlas: one view, repeated in every view row)."""
+    import numpy as np
+    from trackgen import TREE_VIEWS
+    if data.get("tree_models"):
+        import tree_bake
+        return tree_bake.atlas(data["tree_models"], data["cache"])
+    return np.concatenate([textures.tree_atlas()] * TREE_VIEWS, axis=0)
 
 
 def detail_textures():
@@ -124,6 +168,16 @@ SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_apron_red": (0.15, 
          "chequer": (0.25, 30), "banner": (0.15, 20), "tent": (0.1, 10),
          "tyre_red": (0.15, 15), "tyre_yellow": (0.15, 15), "tyre_black": (0.15, 15), "bench": (0.1, 15),
          "fence": (0.3, 20), "fence_wire": (0.2, 15)}
+# ksAmbient = ksDiffuse for bright textures, where the default 0.35 / 0.35 (persistence.LIGHT) glared in the game
+# (project author, 2026-11-06: "tekstury są zbyt prześwietlone"): their lit albedo, texture x (ambient + diffuse),
+# brought down to magione's similar materials - white start line 0.48, buildings 0.25-0.37, guardrails 0.31, tyre
+# walls 0.20, the surroundings 0.21 (diffuse x detail x magicMult x (ambient + diffuse), read from magione.kn5). The
+# colours stay; asphalt, grass, kerbs and trees already sat at or under magione's and keep their values
+LIGHT_LEVEL = {"paint_white": 0.25, "chequer": 0.25, "tent": 0.24, "paint_mint": 0.26, "paint_yellow": 0.26,
+               "paint_blue": 0.3, "club": 0.23, "annex": 0.26, "booth": 0.26, "booth_side": 0.26, "annex_sign": 0.3, "booth_sign": 0.3, "road_text": 0.25,
+               "garage": 0.3, "garage_sign": 0.3, "silo": 0.27, "church_tower": 0.3, "church_wall": 0.3, "cone": 0.27,
+               "banner": 0.27, "far_hall": 0.27, "concrete": 0.3, "kerb_concrete": 0.3, "fence": 0.3, "railing": 0.3, "tyre_yellow": 0.27,
+               **{f"far_wall_{k}": 0.2 for k in range(len(textures.FAR_WALL_PLASTERS))}}
 FLAT_GROUND = ("ROAD", "GRASS", "LINES_", "KERB", "APRON", "PIT", "FAR_GROUND")  # lying on the ground: no shadows
 
 
@@ -135,7 +189,6 @@ def ks_persistence(details):
     detailNMMult; ksAlphaRef -193 turns on CSP's tile variation of the details. Lighting as on the Kunos tracks
     (magione, drift: asphalt and grass 0.4 / 0.4), and so is diffuse x detail x magicMult: grass ~0.3, asphalt ~0.31."""
     import datetime
-    import persistence
 
     def uv_per_m(key):  # UV units per metre on the photo (the 4096^2 photo is ~10 % anisotropic)
         with open(os.path.splitext(data[key])[0] + ".json") as f:
@@ -147,6 +200,8 @@ def ks_persistence(details):
     for name in sorted(materials):
         spec, exp = SHINE.get(name, (0.0, 10))
         vals = {"ksSpecular": spec, "ksSpecularEXP": exp}
+        if name in LIGHT_LEVEL:
+            vals["ksAmbient"] = vals["ksDiffuse"] = LIGHT_LEVEL[name]
         if name in PHOTOS and details:
             per_m = uv_per_m("photo" if name == "ortho" else "photo_near")
             grass, soil = (round(1 / details[d][2], 3) for d in ("grass_detail", "soil_detail"))
@@ -172,6 +227,8 @@ def ks_persistence(details):
                            "txDetailNM": "road_nm.png"})
         elif name == FAR_PHOTO:  # plain photo, lit like the terrain photo (its detail averages out to the photo)
             mats[name] = ("ksPerPixel", {**vals, "ksAmbient": 0.4, "ksDiffuse": 0.4}, {"txDiffuse": f"{name}.png"})
+        elif name in persistence.BLENDED:  # fence mesh: blended
+            mats[name] = ("ksPerPixel", vals, {"txDiffuse": f"{name}.png"})
         elif name in INVISIBLE or name in ALPHA_TEXTURES:  # alpha-tested: collision (alpha 0), trees, fence mesh
             mats[name] = ("ksPerPixelAT", {**vals, "ksAlphaRef": 0.5}, {"txDiffuse": f"{name}.png"})
         elif os.path.exists(os.path.join(texdir, name + "_nm.png")):
@@ -179,7 +236,8 @@ def ks_persistence(details):
         else:
             mats[name] = ("ksPerPixel", vals, {"txDiffuse": f"{name}.png"})
     meshes = [o["name"] for o in data["objects"]]
-    no_shadow = [m for m in meshes if any(k in m for k in FLAT_GROUND) or m in ("1WALL", "2WALL")]
+    see_through = {o["name"] for o in data["objects"] if o["material"] in persistence.BLENDED}  # would cast solid ones
+    no_shadow = [m for m in meshes if any(k in m for k in FLAT_GROUND) or m in ("1WALL", "2WALL") or m in see_through]
     text = persistence.fbx_ini(
         os.path.basename(out), mats, meshes, [e["name"] for e in data["empties"]],
         date=datetime.datetime.now().strftime("%m/%d/%Y %I:%M:%S %p"), no_shadow=no_shadow)
@@ -280,6 +338,8 @@ def material(name):
         normal = None
         if name in ("ortho", "ortho_near", FAR_PHOTO):  # GUGiK orthophotos, resampled to a power-of-two texture
             img = load_photo({"ortho": "photo", "ortho_near": "photo_near", FAR_PHOTO: "photo_far"}[name])
+            if name == "ortho_near":
+                img = healed_photo(img)
             img.filepath_raw = os.path.join(texdir, name + ".png")
             img.file_format = "PNG"
             img.save()
@@ -325,7 +385,7 @@ def material(name):
         if name in INVISIBLE or name in ALPHA_TEXTURES:  # cut out in the .blend preview too
             links.new(tex.outputs["Alpha"], bsdf.inputs["Alpha"])
             if hasattr(mat, "surface_render_method"):
-                mat.surface_render_method = "DITHERED"
+                mat.surface_render_method = "BLENDED" if name in persistence.BLENDED else "DITHERED"
             else:
                 mat.blend_method = "CLIP"
         if normal:  # so the .blend preview shows the relief too
@@ -365,7 +425,7 @@ for e in data["empties"]:
     scene.collection.objects.link(ob)
 
 # open the .blend on the track: the default view looks at the origin from a few metres, but the track lies ~90 m up
-road = [v for o in data["objects"] if o["name"] == "1ROAD" for v in o["verts"]]
+road = [v for o in data["objects"] if o["name"] in ROAD_NAMES for v in o["verts"]]
 if road:
     from mathutils import Euler
     centre = Vector([(min(v[k] for v in road) + max(v[k] for v in road)) / 2 for k in range(3)])
@@ -413,7 +473,7 @@ if preview:  # ui/preview.png for the AC menu: textured aerial view, camera fitt
     scene.collection.objects.link(cam)
     scene.camera = cam
     cam.rotation_euler = Euler((math.radians(40), 0, math.radians(20)))  # oblique, from the south-south-west
-    road = [v for o in data["objects"] if o["name"] == "1ROAD" for v in o["verts"]]
+    road = [v for o in data["objects"] if o["name"] in ROAD_NAMES for v in o["verts"]]
     lo = [min(v[k] for v in road) for k in range(3)]
     hi = [max(v[k] for v in road) for k in range(3)]
     corners = [Vector((x, y, z)) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]

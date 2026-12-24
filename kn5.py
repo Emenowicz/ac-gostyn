@@ -103,13 +103,13 @@ def _dummy(name, rows, children):
             + struct.pack("<16f", *[x for r in rows for x in r]) + b"".join(children))
 
 
-def _mesh(name, verts, idx, material, cast_shadows):
+def _mesh(name, verts, idx, material, cast_shadows, transparent=False):
     xs, ys, zs = ([v[k] for v in verts] for k in range(3))
     centre = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (min(zs) + max(zs)) / 2)
     radius = max(math.dist(centre, v[:3]) for v in verts)
     return b"".join([
         struct.pack("<i", 2), _str(name), struct.pack("<iB", 0, 1),
-        struct.pack("<BBB", int(cast_shadows), 1, 0),
+        struct.pack("<BBB", int(cast_shadows), 1, int(transparent)),
         struct.pack("<i", len(verts)), b"".join(struct.pack("<11f", *v) for v in verts),
         struct.pack("<i", len(idx)), struct.pack(f"<{len(idx)}H", *idx),
         struct.pack("<iiff", material, 0, 0.0, 0.0), struct.pack("<4f", *centre, radius), struct.pack("<B", 1)])
@@ -140,7 +140,7 @@ def write(path, mesh, materials, texdir, root="track", no_shadow=()):
         shader, values, tex = materials[name]
         varnames, slots, alpha_test = persistence.SHADERS[shader]
         values = {**persistence.LIGHT, **values}
-        out += [_str(name), _str(shader), struct.pack("<BBi", 0, int(alpha_test), 0), struct.pack("<i", len(varnames))]
+        out += [_str(name), _str(shader), struct.pack("<BBi", int(name in persistence.BLENDED), int(alpha_test), 0), struct.pack("<i", len(varnames))]
         for v in varnames:
             out += [_str(v), struct.pack("<10f", float(values.get(v, 0.0)), *[0.0] * 9)]
         maps = [(t, slot) for t, slot in slots if t in tex]
@@ -150,7 +150,8 @@ def write(path, mesh, materials, texdir, root="track", no_shadow=()):
     children = []
     for o in used:
         verts, idx = mesh_buffers(o)
-        children.append(_mesh(o["name"], verts, idx, names.index(o["material"]), o["name"] not in no_shadow))
+        children.append(_mesh(o["name"], verts, idx, names.index(o["material"]), o["name"] not in no_shadow,
+                              o["material"] in persistence.BLENDED))
     children += [_dummy(e["name"], empty_rows(e), []) for e in mesh["empties"]]
     out.append(_dummy(root, ((1.0, 0, 0, 0), (0, 1.0, 0, 0), (0, 0, 1.0, 0), (0, 0, 0, 1.0)), children))
     with open(path, "wb") as f:

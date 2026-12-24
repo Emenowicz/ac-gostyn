@@ -17,6 +17,7 @@ SHADERS = {
                                  ("txDetailA", 5), ("txDetailNM", 21)], False),
     "ksPerPixelAT": (_BASE, [("txDiffuse", 0)], True),
 }
+BLENDED = {"fence", "fence_wire", "road_text"}  # materials alpha-blended instead of cut out, as magione's transp_AB (ksPerPixel, blend 1)
 # lighting response shared by all materials (as on the Kunos tracks, e.g. magione: kerbs 0.3-0.4 / 0.35-0.4); ksEditor's
 # defaults are ambient 0 (black in shade) and diffuse 0.8 (washed out in the sun)
 LIGHT = {"ksAmbient": 0.35, "ksDiffuse": 0.35, "ksSpecular": 0.0, "ksSpecularEXP": 10.0}
@@ -31,7 +32,7 @@ def material_block(i, name, shader, values, textures):
     names, slots, alpha_test = SHADERS[shader]
     unknown = (set(values) - set(names)) | (set(textures) - {t for t, _ in slots})
     assert not unknown, f"{name}: {shader} has no {sorted(unknown)}"
-    out = [f"[MATERIAL_{i}]", f"NAME={name}", f"SHADER={shader}", "ALPHABLEND=0", f"ALPHATEST={int(alpha_test)}",
+    out = [f"[MATERIAL_{i}]", f"NAME={name}", f"SHADER={shader}", f"ALPHABLEND={int(name in BLENDED)}", f"ALPHATEST={int(alpha_test)}",
            "DEPTHMODE=0", f"VARCOUNT={len(names)}"]
     for k, var in enumerate(names):
         out += [f"VAR_{k}_NAME={var}", f"VAR_{k}_FLOAT1={_num(values.get(var, 0.0))}", f"VAR_{k}_FLOAT2=0,0",

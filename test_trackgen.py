@@ -176,6 +176,17 @@ assert all(abs(v[2] - 11.0) < 1e-9 for v in far["FAR_ROOFS"]["verts"]) and far["
 assert len(far["FAR_TREES"]["faces"]) == 2 * 4 + 2 * 2  # near tree four planes, far one two (double-sided)
 assert next(o for o in g7["objects"] if o["name"] == "2WALL")["material"] == "collider"
 assert trackgen.validate(cfg, pts, g7)[0] == trackgen.validate(cfg, pts, g6)[0]  # nothing new to complain about
+# pitched roofs: the ridge at its height, eaves overhanging, every slope drawn from above and below, walls facing out
+for kind in ("gable", "hip", "lean"):
+    hw, (rv, rf, _) = trackgen._house({"points": [[0, 0], [12, 0], [12, 8], [0, 8]], "height": 5.0,
+                                       "roof": {"kind": kind, "eave": 4.0, "ridge": 7.0}}, lambda x, y: 1.0, 3)
+    up = [trackgen._normal(rv, f)[2] for f in rf]
+    assert sum(u > 0 for u in up) == sum(u < 0 for u in up) == {"gable": 2, "hip": 4, "lean": 1}[kind], (kind, up)
+    assert 8.0 - 1e-9 <= max(v[2] for v in rv) < 8.3 and min(v[0] for v in rv) == -trackgen.FAR_EAVE_M, kind
+    for v, f, _ in hw:
+        c = [sum(p[i] for p in v) / len(v) for i in (0, 1)]
+        nx_, ny_, _ = trackgen._normal(v, f[0])
+        assert nx_ * (c[0] - 6) + ny_ * (c[1] - 4) > 0, (kind, v)
 # on sloping ground the trees and buildings stand on it (feet just below, not floating)
 slope = dict(sur, ground=[[0.05 * (i + 2 * j) for i in range(21)] for j in range(21)])
 far_h = lambda x, y: 0.05 * ((x + 400) / 40 + 2 * (y + 400) / 40)
@@ -219,12 +230,16 @@ gl = trackgen.build(cfg, pts, None, {**feats, "barriers": [{"name": "low", "heig
 w1 = next(o for o in gl["objects"] if o["name"] == "1WALL")
 assert max(v[2] for v in w1["verts"] if v[0] < -R - 9) >= trackgen.WALL_MIN_M - 0.1
 import build  # noqa: E402
+_rect_, iou = build._area_rect([(0, 0), (10, 10), (4, 16), (-6, 6)])
+assert iou > 0.95 and abs(math.dist(_rect_[0], _rect_[1]) - 200 ** 0.5) < 0.5, (_rect_, iou)
 assert "WALL" not in {s["KEY"] for s in build.SURFACES}
 
 # loose tyres: one stack and one collision box per point
 g8 = trackgen.build(cfg, pts, None, {**feats, "tyre_groups": [{"name": "t", "tyres": "black", "height": 0.4,
                                                                "points": [[0.0, 0.0], [1.0, 0.0]]}]})
-assert sum(len(o["faces"]) for o in g8["objects"] if o["name"].startswith("TYRES_BLACK")) == 2 * 5 * 8
+# (2 tyres x their bands + the top sidewall, the hole's wall and its floor) x TYRE_SEG per stack
+assert sum(len(o["faces"]) for o in g8["objects"] if o["name"].startswith("TYRES_BLACK")) == \
+    2 * (2 * (len(trackgen.TYRE_SIDE) - 1) + 3) * trackgen.TYRE_SEG
 assert len(next(o for o in g8["objects"] if o["name"] == "1WALL")["faces"]) == \
     len(next(o for o in trackgen.build(cfg, pts, None, feats)["objects"] if o["name"] == "1WALL")["faces"]) + 2 * 3
 
@@ -318,6 +333,17 @@ tv, tf, tu = trackgen._trees([[0.0, 0.0, 2.0, 8.0], [10.0, 5.0, 3.0, 12.0]], lam
 assert len(tf) == 2 * 4 * 2 and len(tv) == 2 * 4 * 4, (len(tf), len(tv))
 assert min(v[2] for v in tv) == 0.9 and max(v[2] for v in tv[:16]) == 8.9, "0.1 m into the ground, h tall"
 assert all(abs(trackgen._normal(tv, f)[2]) < 1e-9 for f in tf), "vertical planes"
+# neighbouring planes on different view rows of the atlas (v 0..0.5, 0.5..1), each row whole
+rows = [(min(v for _, v in tu[k:k + 4]), max(v for _, v in tu[k:k + 4])) for k in range(0, 16, 4)]
+assert rows == [(0.0, 0.5), (0.5, 1.0)] * 2 and trackgen.TREE_VIEWS == 2, rows
+fen = textures.fence_mesh()
+assert 0.08 < fen[..., 3].mean() < 0.25, fen[..., 3].mean()
+photo_ = np.full((200, 200, 3), (0.2, 0.3, 0.1))
+photo_[:, 100:104], hard_ = 0.9, np.zeros((200, 200), bool)  # a white line just outside the asphalt (x < 100)
+hard_[:, :100] = True
+healed = textures.heal_verge(photo_, hard_, 20)
+assert abs(healed[:, 100:104] - (0.2, 0.3, 0.1)).max() < 0.12 and np.allclose(healed[:, 150:], photo_[:, 150:])
+assert trackgen.FAR_WALL_COLOURS == len(textures.FAR_WALL_PLASTERS)
 atlas = textures.tree_atlas(w=64, h=128)
 assert atlas.shape == (128, 64 * trackgen.TREE_VARIANTS, 4) and set(np.unique(atlas[..., 3])) <= {0.0, 1.0}
 assert 0.15 < atlas[..., 3].mean() < 0.6, atlas[..., 3].mean()
@@ -345,6 +371,35 @@ for fp in ([[0, 0], [6, 0], [6, 4], [0, 4]], [[0, 4], [6, 4], [6, 0], [0, 0]]): 
         assert nx * (cx - 3) + ny * (cy - 2) > 0, "wall faces out"
     rv = parts["roof"][0][0]
     assert all(abs(v[2] - 3.0) < 1e-9 for v in rv), "flat roof at the height"
+# the booth: textures measured from the door's ground, a roof falling to the back, the lower storey set back
+parts, _ = trackgen._building({"footprint": [[0, 0], [0, 4], [4, 4], [4, 0]], "height": 6.0, "facade": "booth", "sign_edge": 0,
+                               "signs": {"1": "booth_side"}, "base_at": [-1, 2], "roof_drop": 1.0,
+                               "overhang": {"height": 2.0, "inset": 0.5}, "floodlights": [[0.2, 0.2]],
+                               "awning": {"depth": 0.4, "drop": 1.0, "from_top": 0.0, "material": "awning"}}, lambda x, y: 1.0 if x > 0 else 0.0)
+assert len(parts["booth_sign"]) == len(parts["booth_side"]) == 2 and len(parts["booth"]) == 5 and len(parts["lamp"]) == 2
+upper, lower = (p[0] for p in parts["booth_sign"])
+assert {round(v[0], 6) for v in upper} == {0.0} and {round(v[0], 6) for v in lower} == {0.5}, "set back"
+assert max(v[2] for v in upper) == 6.0 and min(v[2] for v in upper) == max(v[2] for v in lower) == 2.0
+assert all(abs(v[2] - (6.0 - v[0] / 4)) < 1e-9 for v in parts["roof"][0][0]), "falls to the back"
+assert all(abs(uv[1] - v[2] / 6.0) < 1e-9 for p in parts["booth_sign"] for v, uv in zip(p[0], p[2]))
+assert min(v[0] for v in parts["awning"][0][0]) == -0.4, "the mansard hangs out of the sign wall"
+# landmarks: faces outwards, heights over the ground; a tower keeps its battlements
+sq = [[0, 0], [10, 0], [10, 10], [0, 10]]
+lm = trackgen._landmarks([{"kind": "tower", "footprint": sq, "height": 40, "material": "church_tower", "merlons": 5},
+                          {"kind": "gable", "footprint": sq, "height": 8, "ridge": 20, "material": "church_wall", "roof": "church_roof"},
+                          {"kind": "silo", "at": [0, 0], "radius": 20, "wall": 40, "top": 60},
+                          {"kind": "monument", "at": [0, 0], "width": 3, "pillar": 2, "head": 2},
+                          {"kind": "steps", "bottom": [0, 0], "top": [0, 10], "width": 2}], lambda x, y: 5.0)
+top_of = lambda mat: max(v[2] for p in lm[mat] for v in p[0])
+assert abs(top_of("church_tower") - 46.2) < 1e-6 and top_of("church_roof") == 25 and top_of("monument") == 9 and len(lm["church_tower"]) == 24
+for mat in ("church_tower", "church_wall", "silo"):
+    for v, f, _ in lm[mat][:4]:
+        n_, m_ = trackgen._normal(v, f[0]), [sum(v[i][c] for i in f[0]) / len(f[0]) for c in (0, 1)]
+        c_ = (0, 0) if mat == "silo" else (5, 5)
+        if abs(n_[2]) < 0.5:
+            assert n_[0] * (m_[0] - c_[0]) + n_[1] * (m_[1] - c_[1]) > 0, (mat, "faces out")
+rt = trackgen._road_text({"at": [0, 0], "dir": [0, 1]}, lambda x, y: 0.0)
+assert trackgen._normal(rt[0], rt[1][0])[2] > 0 and min(v[0] for v in rt[0]) == -trackgen.ROAD_TEXT_M[1], "tops to the left"
 # paint: a 2-band grid -> mint on every other box, a blue strip, white outlines, all just above the surface
 pt = trackgen._paint([{"kind": "grid", "corners": [[0, 2], [4, 2], [4, 0], [0, 0]], "cols": 4,
                        "bands": [[0, 0.5, "boxes"], [0.5, 1, "blue"]], "line": 0.05}], lambda x, y: 1.0)
@@ -373,8 +428,37 @@ assert abs(ex[0] - 10.0) < 1e-6 and abs(ex[4] - R) / R < 0.01, ex  # speed, radi
 assert ex[3] > 0 and ex[8] == 1.0, ex  # counter-clockwise ring = left turn: lateral g +, direction +1 (as Kunos)
 assert abs(sum(struct.unpack_from("<f", blob, 16 + 20 * 99 + 12)) - 2 * math.pi * R * 99 / 100) < 0.1  # distance
 
-# the asphalt: one quad across per sample (a dense 1ROAD made AC drop the kart onto the terrain below it)
-assert len(next(o for o in geo["objects"] if o["name"] == "1ROAD")["faces"]) == len(geo["samples"])
+# map: every centreline point lands on an opaque white pixel by the game's formula; cameras: lap covered, looking in
+import tempfile  # noqa: E402
+import zlib  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    os.makedirs(os.path.join(tmp, "data"))
+    build.write_map(geo, tmp)
+    with open(os.path.join(tmp, "data", "map.ini")) as f:
+        mp = dict(l.strip().split("=") for l in f if "=" in l)
+    with open(os.path.join(tmp, "map.png"), "rb") as f:
+        png = f.read()
+mw, mh = struct.unpack_from(">II", png, 16)
+px_ = zlib.decompress(png[41:41 + struct.unpack_from(">I", png, 33)[0]])
+for x, y, *_ in geo["samples"]:
+    X, Y = (int((v + float(mp[k])) / float(mp["SCALE_FACTOR"])) for v, k in ((x, "X_OFFSET"), (-y, "Z_OFFSET")))
+    o = Y * (mw * 4 + 1) + 1 + X * 4
+    assert 0 <= X < mw and 0 <= Y < mh and px_[o] == px_[o + 3] == 255, (x, y, X, Y)
+cs = build.camera_sections(geo, [{"name": "b", "at": [0.0, 0.0], "height": 2.0, "from_m": 100.0},
+                                 {"name": "a", "at": [R + 12, 0.0], "height": 2.0, "from_m": 0}], geo["samples"])
+assert [c["NAME"] for c in cs] == ["a", "b"] and float(cs[0]["IN_POINT"]) == 0 and float(cs[1]["OUT_POINT"]) == 1
+assert cs[0]["OUT_POINT"] == cs[1]["IN_POINT"] and all(float(c["MIN_FOV"]) <= float(c["MAX_FOV"]) for c in cs)
+fw, up = ([float(v) for v in cs[0][k].split(",")] for k in ("FORWARD", "UP"))
+assert abs(sum(v * v for v in fw) - 1) < 1e-4 and abs(sum(a * b for a, b in zip(fw, up))) < 1e-4 and up[1] > 0.9
+
+# the asphalt: a closed grid in pieces along the lap (a single dense 1ROAD made AC drop the kart onto the terrain)
+pieces = [o for o in geo["objects"] if o["name"] in trackgen.ROAD_NAMES]
+assert [o["name"] for o in pieces] == list(trackgen.ROAD_NAMES)
+assert sum(len(o["faces"]) for o in pieces) % (len(geo["samples"]) * trackgen.ROAD_SUB) == 0
+w = math.ceil(max(s[3] for s in geo["samples"]) / trackgen.ROAD_CELL_M) + 1  # vertices across
+for a, b in zip(pieces, pieces[1:] + pieces[:1]):  # each piece ends on the row the next one starts with: no gap
+    assert a["verts"][-w:] == b["verts"][:w], (a["name"], b["name"])
+assert max(abs(v[2]) for o in pieces for v in o["verts"]) < 1e-9  # flat test track: flat asphalt
 gd = trackgen.build(cfg, pts, None, {**feats, "barriers": [], "road_lines": [
     {"name": "d", "colour": "yellow", "width": 0.12, "dash": [1.0, 1.0], "points": [[R - 2, -8.0], [R - 2, 8.0]]}]})
 dashes = next(o for o in gd["objects"] if o["name"] == "LINES_YELLOW_ROAD")

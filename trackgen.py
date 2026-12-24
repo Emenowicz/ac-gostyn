@@ -11,10 +11,12 @@ from itertools import combinations
 
 UV_M = 4.0  # metres per texture tile
 ROAD_UV_M = 8.0  # asphalt (track and plates): a bigger tile, so its repeats don't show as a grid
-# smooth shading (one normal per vertex) for the gently curved ground-like surfaces; the rest is flat shaded (tyres:
-# smooth shading blurs their sharp rims), and ksEditor then splits a vertex into a copy per face around it (the copies
-# count towards the KN5 65534-vertex limit, see ac_vertex_count; the tyre stacks are split into several objects)
-SMOOTH_MATERIALS = {"road", "paint_white", "paint_mint", "paint_yellow", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground"}
+# smooth shading (one normal per vertex) for the gently curved ground-like surfaces and the round tyres (each tyre and
+# the stack's top are separate ring bands, so the grooves and rims stay sharp); the rest is flat shaded, and ksEditor
+# then splits a vertex into a copy per face around it (the copies count towards the KN5 65534-vertex limit, see
+# ac_vertex_count; the tyre stacks are split into several objects)
+SMOOTH_MATERIALS = {"road", "paint_white", "paint_mint", "paint_yellow", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
+                    "tyre_red", "tyre_yellow", "tyre_black"}
 GROUND_SINK_M = 0.05  # terrain sits below the drivable surfaces to avoid z-fighting
 EDGE_BLEND_M = 2.0  # beyond the asphalt edge the ground height eases from the track's into a smooth average
 # the verge grass lies a little above the asphalt; kerbs and concrete pours are the climb from one to the other
@@ -146,6 +148,40 @@ def clearance(samples, left):
 
 # --- meshes ------------------------------------------------------------------------------------
 
+ROAD_SUB = 2  # asphalt grid: rows per centreline sample along the track (~0.5 m)
+ROAD_CELL_M = 0.5  # and columns at most this wide across it
+# the asphalt's objects, pieces along the lap (2ROAD is the plates); AC lost a single dense 1ROAD in places
+ROAD_NAMES = ("1ROAD", "3ROAD", "4ROAD", "5ROAD", "6ROAD", "7ROAD", "8ROAD", "9ROAD")
+
+
+def _road_mesh(samples, left, half, pieces=len(ROAD_NAMES)):
+    """The asphalt as a closed grid: ROAD_SUB rows per sample along, columns <= ROAD_CELL_M wide at the widest,
+    heights = the centreline's (straight across), planar UVs. Cut along the lap into `pieces` (verts, faces, uvs) that
+    repeat their boundary row - the same coordinates, so no gap between them."""
+    n = len(samples)
+    cols = max(1, math.ceil(2 * max(half) / ROAD_CELL_M))
+    rows_ = n * ROAD_SUB
+
+    def row(r):
+        i, t = (r % rows_) // ROAD_SUB, (r % ROAD_SUB) / ROAD_SUB
+        a, b = samples[i], samples[(i + 1) % n]
+        la, lb = left[i], left[(i + 1) % n]
+        cx, cy, cz = (a[k] + t * (b[k] - a[k]) for k in range(3))
+        lx, ly = la[0] + t * (lb[0] - la[0]), la[1] + t * (lb[1] - la[1])
+        ll = math.hypot(lx, ly) or 1.0
+        h = half[i] + t * (half[(i + 1) % n] - half[i])
+        return [(cx + u * h * lx / ll, cy + u * h * ly / ll, cz) for u in (-1.0 + 2.0 * c / cols for c in range(cols + 1))]
+
+    out = []
+    for p in range(pieces):
+        r0, r1 = rows_ * p // pieces, rows_ * (p + 1) // pieces
+        verts = [v for r in range(r0, r1 + 1) for v in row(r)]  # u -1 = right edge .. +1 = left edge
+        w = cols + 1
+        faces = [[k * w + c, (k + 1) * w + c, (k + 1) * w + c + 1, k * w + c + 1] for k in range(r1 - r0) for c in range(cols)]
+        out.append((verts, faces, [(v[0] / ROAD_UV_M, v[1] / ROAD_UV_M) for v in verts]))
+    return out
+
+
 def _strip(rows_a, rows_b, mask, flip):
     """Quad strip between two rows of (pos, uv) (len n+1). mask[i] enables the quad i..i+1."""
     verts, uvs, faces, idx = [], [], [], {}
@@ -203,11 +239,11 @@ def _kerb_taper(ids, tapers, ds, default):
 
 
 def _chunks(name, material, parts, limit=60000):
-    """Parts merged into as few objects as keep each under `limit` face corners (= vertices in ksEditor when flat
-    shaded): name, name_2, name_3..."""
+    """Parts merged into as few objects as keep each under `limit` AC vertices (face corners when flat shaded, the
+    vertices when smooth, see ac_vertex_count): name, name_2, name_3..."""
     groups, count = [[]], 0
     for p in parts:
-        c = sum(len(f) for f in p[1])
+        c = len(p[0]) if material in SMOOTH_MATERIALS else sum(len(f) for f in p[1])
         if groups[-1] and count + c > limit:
             groups.append([])
             count = 0
@@ -488,18 +524,29 @@ def _clear_rows(rows):
     return out
 
 
-def _tyre_stacks(points, base_fn, height, seg=8, colour=None):
+TYRE_SEG = 12  # segments round a stack (smooth shaded, so it reads round)
+# one tyre's outside, from the joint below it to the joint above: (fraction of its height, radius / TYRE_R). Car
+# tyres lying flat: the tread bulges out between its shoulders, the sidewalls of two tyres meet in a groove
+TYRE_SIDE = ((0.0, 0.86), (0.2, 0.98), (0.5, 1.0), (0.8, 0.98), (1.0, 0.86))
+TYRE_BEAD = 0.62  # the hole in the top tyre (the rim's seat): radius / TYRE_R
+TYRE_HOLE_M = 0.08  # the hole's wall goes this far down to a dark floor
+# rows of the tyre texture (v; textures.tyre draws them): the bottom tyre's side (mud), the other tyres' sides, the
+# top tyre's upper sidewall (outer edge to bead), the hole's wall, its floor
+TYRE_V = {"bottom": (0.0, 0.4), "side": (0.4, 0.8), "top": (0.8, 0.9), "hole": (0.9, 0.97), "floor": (0.97, 1.0)}
+
+
+def _tyre_stacks(points, base_fn, height, seg=TYRE_SEG, colour=None):
     """Visual tyre stacks along a barrier polyline: one stack every 2 * TYRE_R, round(height / 0.2) tyres high,
     in blocks of red and yellow, or all one `colour` (e.g. "black": the plain rows along the embankment).
 
-    Each stack is a ring profile (waisted at every joint between tyres, a flat top annulus around the hole) with
-    u around the stack and v up it. Returns {material: (verts, faces, uvs)}; the collision stays the plain 1WALL box.
+    Every tyre is its own ring band (TYRE_SIDE; no shared vertices, so the groove between two tyres stays sharp
+    under smooth shading), turned by its own u offset so neighbours don't repeat the texture; on top the upper
+    sidewall down to the bead, the hole's wall and its floor. u goes round (one texture width per turn), v runs
+    through the TYRE_V rows. Returns {material: (verts, faces, uvs)}; the collision stays the plain 1WALL box.
     """
     n_t = max(1, round(height / 0.2))
-    th, top = height / n_t, height + 0.01  # 1 cm above the collision box, so its top doesn't flicker through
-    prof = [(k * th / 2, TYRE_R * (0.88 if k % 2 == 0 else 1.0)) for k in range(2 * n_t + 1)]
-    prof[-1] = (top, prof[-1][1])
-    prof.append((top, TYRE_R * 0.55))  # inner edge of the top annulus; the dark box shows through as the hole
+    top = height + 0.01  # 1 cm above the collision box, so its top doesn't flicker through
+    th = top / n_t
     total = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
     count = max(1, round(total / (2 * TYRE_R)))
     out = {m: ([], [], []) for m in TYRE_MATERIALS}
@@ -515,26 +562,47 @@ def _tyre_stacks(points, base_fn, height, seg=8, colour=None):
         z0 = base_fn(cx, cy)
         verts, faces, uvs = out[f"tyre_{colour}" if colour else
                                 "tyre_red" if (j // TYRE_BLOCK) % 2 == 0 else "tyre_yellow"]
-        base = len(verts)
-        for z, r in prof:
-            for k in range(seg + 1):  # seg + 1 columns: the texture seam gets its own vertices
-                ang = 2 * math.pi * k / seg
-                verts.append((cx + r * math.cos(ang), cy + r * math.sin(ang), z0 + z))
-                uvs.append((k / seg, min(z, height) / height))
-        for ring in range(len(prof) - 1):
-            for k in range(seg):
-                p = base + ring * (seg + 1) + k
-                faces.append([p, p + 1, p + seg + 2, p + seg + 1])  # outward walls, then the top annulus (up)
+        seed = int(abs(cx * 73.1 + cy * 19.7) * 100)
+
+        def band(rings, row, off):
+            """rings [(z, r, fraction of the row)] -> a quad band, faces out (up, or into the hole going down)."""
+            base, (v0, v1) = len(verts), TYRE_V[row]
+            for z, r, f in rings:
+                for k in range(seg + 1):  # seg + 1 columns: the texture seam gets its own vertices
+                    ang = 2 * math.pi * k / seg
+                    verts.append((cx + r * math.cos(ang), cy + r * math.sin(ang), z0 + z))
+                    uvs.append((off + k / seg, v0 + f * (v1 - v0)))
+            for ring in range(len(rings) - 1):
+                for k in range(seg):
+                    p = base + ring * (seg + 1) + k
+                    faces.append([p, p + 1, p + seg + 2, p + seg + 1])
+
+        for i in range(n_t):
+            off = (seed * 0.618 * (i + 1)) % 1.0
+            band([(th * (i + f), TYRE_R * r, f) for f, r in TYRE_SIDE], "bottom" if i == 0 else "side", off)
+        off, bead, floor_z = (seed * 0.382) % 1.0, TYRE_BEAD * TYRE_R, top - TYRE_HOLE_M
+        band([(top, TYRE_R * TYRE_SIDE[-1][1], 0.0), (top - 0.01, bead, 1.0)], "top", off)
+        band([(top - 0.01, bead, 0.0), (floor_z, bead, 1.0)], "hole", off)
+        base = len(verts)  # the floor: a fan (own ring: the crease from the wall stays sharp)
+        for k in range(seg + 1):
+            ang = 2 * math.pi * k / seg
+            verts.append((cx + bead * math.cos(ang), cy + bead * math.sin(ang), z0 + floor_z))
+            uvs.append((off + k / seg, TYRE_V["floor"][0]))
+        verts.append((cx, cy, z0 + floor_z))
+        uvs.append((off + 0.5, TYRE_V["floor"][1]))
+        faces += [[base + k, base + k + 1, base + seg + 1] for k in range(seg)]
     return out
 
 
-TREE_VARIANTS = 4  # tree sprites side by side in the tree texture (textures.tree_atlas)
+TREE_VARIANTS = 4  # tree kinds side by side in the tree texture, u (tree_bake.py / textures.tree_atlas)
+TREE_VIEWS = 2  # views of each kind above one another, v: the crossed planes alternate between them
 
 
 def _trees(trees, ground, planes=4):
     """Each tree [x, y, crown radius, height(, sprite kind)]: `planes` vertical planes crossed (four: at 45 deg),
     2.4 r wide (the sprite's crown fills ~80 % of it), double-sided (AC draws one side), standing 0.1 m into the
-    ground; without a kind a broadleaf sprite variant from the position, and a turn per tree, so neighbours differ."""
+    ground; without a kind a broadleaf sprite variant from the position, and a turn per tree, so neighbours differ.
+    Neighbouring planes show different views of the kind (the second view is the tree turned 90 deg)."""
     verts, faces, uvs = [], [], []
     for t in trees:
         x, y, r, h = t[:4]
@@ -546,9 +614,10 @@ def _trees(trees, ground, planes=4):
         for k in range(planes):
             a = turn + k * math.pi / planes
             dx, dy = half * math.cos(a), half * math.sin(a)
+            v0, v1 = (k % TREE_VIEWS) / TREE_VIEWS, (k % TREE_VIEWS + 1) / TREE_VIEWS
             base = len(verts)
             verts += [(x - dx, y - dy, z0), (x + dx, y + dy, z0), (x + dx, y + dy, z0 + h), (x - dx, y - dy, z0 + h)]
-            uvs += [(u0, 0.0), (u1, 0.0), (u1, 1.0), (u0, 1.0)]
+            uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
             faces += [[base, base + 1, base + 2, base + 3], [base + 3, base + 2, base + 1, base]]
     return verts, faces, uvs
 
@@ -705,13 +774,105 @@ def _gate(a, b, ground, height):
 
 
 PAINT_LIFT = 0.008  # painted areas on a plate / the asphalt; their outlines a little higher
-FACADE_TILE_M = {"club": 6.0, "annex": 4.0, "booth": 4.6, "shed": 3.0}  # facade textures repeat every this many metres (textures)
-SCENERY_PREFIXES = ("TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
+FACADE_TILE_M = {"club": 6.0, "annex": 4.0, "booth": 4.2, "shed": 3.0, "garage": 3.0}  # facade textures repeat every this many metres (textures)
+SCENERY_PREFIXES = ("CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
 FAR_SKIRT_M = 0.6  # skirt hanging from the terrain's edge: no crack where the coarse surroundings meet it
 FAR_TREE_SINK_M = 1.0  # surrounding trees stand this far into the ground (coarse ground cells on slopes)
 FAR_TREE_FULL_M = 300.0  # surrounding trees farther than this from the track: two crossed planes instead of four
-FAR_WALL_COLOURS = 4  # house wall materials far_wall_0..3 (textures.FAR_WALL_PLASTERS)
-FAR_WALL_TILE_M = (4.0, 3.0)  # their texture: one window bay x one storey (textures.FAR_WALL_TILE_M)
+FAR_WALL_COLOURS = 6  # house wall materials far_wall_0..5 (textures.FAR_WALL_PLASTERS)
+FAR_WALL_TILES = (4, 2)  # their texture: this many window bays x storeys, each window a little different
+FAR_BAY_M, FAR_STOREY_M = 3.6, 2.9  # about one window bay / storey: a wall is cut into whole ones
+FAR_BLANK_V = 0.12  # storey fraction under the windows' sills: plain plaster (gables, garages, narrow walls)
+FAR_HALL = (300.0, 9.0)  # over this area [m2] and under this height [m]: a hall, sheet metal walls (far_hall)
+FAR_HALL_TILE_M = 6.0  # their texture along the wall (textures.hall_facade)
+FAR_EAVE_M = 0.45  # pitched roofs overhang the walls this far
+
+
+def _is_hall(b):
+    """A big low building: a warehouse, shop or workshop rather than a house (blocks of flats are higher)."""
+    pts = b["points"]
+    area = abs(sum(a[0] * q[1] - q[0] * a[1] for a, q in zip(pts, pts[1:] + pts[:1]))) / 2
+    return area > FAR_HALL[0] and b["height"] < FAR_HALL[1]
+
+
+def _house(b, height, k, centre=(0.0, 0.0)):
+    """One building of surroundings.json -> ([wall parts], roof part). Walls: whole window bays and storeys, starting at
+    a window that depends on `k`; plain on garages, halls, narrow walls and gables. Roof: "roof" {"kind", "eave", "ridge"}
+    (build.fit_roofs) over the rectangle "points", its first side along the ridge (lean-to: the low eave), with
+    overhanging eaves seen from below too; without it flat at "height". UVs of the roof come from the photo later."""
+    pts = [tuple(p) for p in b["points"]]
+    if sum(a[0] * q[1] - q[0] * a[1] for a, q in zip(pts, pts[1:] + pts[:1])) < 0:
+        pts.reverse()  # counter-clockwise: walls face out
+    zs = [height(*p) for p in pts]
+    base, z0 = sum(zs) / len(zs), min(zs) - 0.3
+    roof = b.get("roof")
+    eave = base + (roof["eave"] if roof else b["height"])
+    top = base + roof["ridge"] if roof else eave
+    lean = bool(roof) and roof["kind"] == "lean"
+    area = abs(sum(a[0] * q[1] - q[0] * a[1] for a, q in zip(pts, pts[1:] + pts[:1]))) / 2
+    nu, nv = FAR_WALL_TILES
+    storeys = max(1, round((eave - base) / FAR_STOREY_M))
+    blank, hall = area < 35 or eave - base < 2.4, _is_hall(b)
+    plain = FAR_BLANK_V / nv
+    # a hall's doors: on the long side farthest from the track (its texture: textures.hall_facade)
+    mids = [((a[0] + q[0]) / 2, (a[1] + q[1]) / 2, math.dist(a, q)) for a, q in zip(pts, pts[1:] + pts[:1])]
+    door = max(range(len(mids)), key=lambda i: (mids[i][2] > 0.7 * max(m[2] for m in mids), math.dist(mids[i][:2], centre)))
+    walls = []
+    for i, (a, q) in enumerate(zip(pts, pts[1:] + pts[:1])):
+        d = math.dist(a, q)
+        bays = round(d / FAR_BAY_M)
+        ground = min(height(*a), height(*q))
+        u0, v0 = (k * 5 + i) % nu, k % nv
+        if hall:
+            u1, v0 = max(1, round(d / FAR_HALL_TILE_M)), 0.5 if i == door else 0.0
+            uv = [(0.0, v0), (u1, v0), (u1, v0 + 0.5), (0.0, v0 + 0.5)]
+        elif blank or bays == 0:
+            uv = [(0.0, 0.0), (0.02, 0.0), (0.02, plain), (0.0, plain)]
+        else:  # v = v0 at the ground: whole storeys up to the eave
+            va, vb = (v0 - (ground - z0) / FAR_STOREY_M) / nv, (v0 + storeys) / nv
+            uv = [(u0 / nu, va), ((u0 + bays) / nu, va), ((u0 + bays) / nu, vb), (u0 / nu, vb)]
+        walls.append(([(*a, z0), (*q, z0), (*q, eave), (*a, eave)], [[0, 1, 2, 3]], uv))
+    plain3 = [(0.0, 0.0), (0.02, 0.0), (0.01, plain)] if not hall else [(0.0, 0.15), (1.0, 0.15), (0.5, 0.3)]
+    if not roof:
+        tris = [t for t in _triangulate(pts)  # collinear outline points leave slivers of no area
+                if abs((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])) > 1e-4]
+        rv = [(x, y, top) for t in tris for x, y in t]
+        return walls, (rv, [[3 * m, 3 * m + 1, 3 * m + 2] for m in range(len(tris))], [(0.0, 0.0)] * len(rv))
+    # local frame: u along side 0 -> 1 (length L), v across it (width W)
+    p0, L, W = pts[0], math.dist(pts[0], pts[1]), math.dist(pts[1], pts[2])
+    ux, uy = (pts[1][0] - p0[0]) / L, (pts[1][1] - p0[1]) / L
+    at = lambda u, v, z: (p0[0] + u * ux - v * uy, p0[1] + u * uy + v * ux, z)
+    o = FAR_EAVE_M
+    if lean:
+        s = (top - eave) / W
+        for p, q, tri in ((pts[1], pts[2], True), (pts[3], pts[0], False)):  # side walls' wedges, the high wall's top
+            walls.append(([(*p, eave), (*q, eave), (*(q if tri else p), top)], [[0, 1, 2]], plain3))
+        walls.append(([(*pts[2], eave), (*pts[3], eave), (*pts[3], top), (*pts[2], top)], [[0, 1, 2, 3]],
+                      [(0.0, 0.0), (0.02, 0.0), (0.02, plain), (0.0, plain)] if not hall else
+                      [(0.0, 0.15), (1.0, 0.15), (1.0, 0.3), (0.0, 0.3)]))
+        polys = [[at(-o, -o, eave - s * o), at(L + o, -o, eave - s * o), at(L + o, W + o, top + s * o), at(-o, W + o, top + s * o)]]
+    else:
+        s = (top - eave) / (W / 2)
+        zl = eave - s * o
+        c = [at(-o, -o, zl), at(L + o, -o, zl), at(L + o, W + o, zl), at(-o, W + o, zl)]
+        if roof["kind"] == "hip" and L >= W:
+            r0, r1 = at(W / 2, W / 2, top), at(L - W / 2, W / 2, top)
+            ends = [[c[1], c[2], r1], [c[3], c[0], r0]]
+        else:
+            r0, r1 = at(-o, W / 2, top), at(L + o, W / 2, top)
+            ends = []
+            for p, q in ((pts[1], pts[2]), (pts[3], pts[0])):
+                walls.append(([(*p, eave), (*q, eave), ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2, top)], [[0, 1, 2]], plain3))
+        if math.dist(r0, r1) < 0.05:  # a square hip: a pyramid
+            polys = [[c[0], c[1], r0], [c[2], c[3], r0]] + ends
+        else:
+            polys = [[c[0], c[1], r1, r0], [c[2], c[3], r0, r1]] + ends
+    rv, rf = [], []
+    for p in polys:
+        n = len(rv)
+        rv += p
+        rf += [list(range(n, n + len(p))), list(range(n + len(p) - 1, n - 1, -1))]  # and its underside (the eaves)
+    return walls, (rv, rf, [(0.0, 0.0)] * len(rv))
 
 
 def _surroundings(sur, near, ground_z, centre):
@@ -720,7 +881,7 @@ def _surroundings(sur, near, ground_z, centre):
     the terrain's edges, so both meet there (at the terrain's own height), plus a skirt hanging FAR_SKIRT_M from the
     edge against cracks where the coarse cells meet the terrain's 2 m ones;
     FAR_WALLS_<k> / FAR_ROOFS - buildings: plastered walls with a window per bay and storey (one of FAR_WALL_COLOURS
-    materials), a flat roof (the photo, draped later);
+    materials), the roof fitted to the surface model (_house; the photo, draped later);
     FAR_TREES - trees, two planes beyond FAR_TREE_FULL_M from `centre`. No digit prefix: no physics (the 2WALL
     perimeter keeps cars on the terrain)."""
     x0, y0, x1, y1 = sur["extent"]
@@ -753,29 +914,14 @@ def _surroundings(sur, near, ground_z, centre):
                   [(p[0] / UV_M, p[1] / UV_M) for p in sv]))
     objects = [_merge("FAR_GROUND", "ortho_far", parts)]
 
-    walls, roofs = [[] for _ in range(FAR_WALL_COLOURS)], []
-    tu, tv = FAR_WALL_TILE_M
+    walls, halls, roofs = [[] for _ in range(FAR_WALL_COLOURS)], [], []
     for k, b in enumerate(sur.get("buildings", [])):
-        pts = [tuple(p) for p in b["points"]]
-        if sum(a[0] * q[1] - q[0] * a[1] for a, q in zip(pts, pts[1:] + pts[:1])) < 0:
-            pts.reverse()  # counter-clockwise: walls face out
-        zs = [height(*p) for p in pts]
-        z0, top = min(zs) - 0.3, sum(zs) / len(zs) + b["height"]
-        run = 0.0
-        for a, q in zip(pts, pts[1:] + pts[:1]):  # storeys counted from the ground: v = 0 at the lowest corner + 0.3
-            d = math.dist(a, q)
-            walls[k * 7 % FAR_WALL_COLOURS].append((
-                [(a[0], a[1], z0), (q[0], q[1], z0), (q[0], q[1], top), (a[0], a[1], top)], [[0, 1, 2, 3]],
-                [(run / tu, -0.3 / tv), ((run + d) / tu, -0.3 / tv), ((run + d) / tu, (top - z0 - 0.3) / tv),
-                 (run / tu, (top - z0 - 0.3) / tv)]))
-            run += d
-        tris = [t for t in _triangulate(pts)  # collinear outline points leave slivers of no area
-                if abs((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])) > 1e-4]
-        rv = [(x, y, top) for t in tris for x, y in t]
-        roofs.append((rv, [[3 * m, 3 * m + 1, 3 * m + 2] for m in range(len(tris))], [(0.0, 0.0)] * len(rv)))
+        w, r = _house(b, height, k, centre)
+        (halls if _is_hall(b) else walls[k * 7 % FAR_WALL_COLOURS]).extend(w)
+        roofs.append(r)
     for col in range(FAR_WALL_COLOURS):  # (not `c`: far_h reads the cell size c)
         objects += _chunks(f"FAR_WALLS_{col}", f"far_wall_{col}", walls[col])
-    objects += _chunks("FAR_ROOFS", "ortho_far", roofs)
+    objects += _chunks("FAR_HALLS", "far_hall", halls) + _chunks("FAR_ROOFS", "ortho_far", roofs)
     trees = sur.get("trees", [])
     full = [t for t in trees if math.dist(t[:2], centre) <= FAR_TREE_FULL_M]
     thin = [t for t in trees if math.dist(t[:2], centre) > FAR_TREE_FULL_M]
@@ -830,41 +976,180 @@ def _paint(specs, zfn):
 
 
 def _building(spec, ground):
-    """A building from its footprint: walls from below the ground to `height` above its highest corner (facade
-    material, u in FACADE_TILE_M metres along the walls; the `sign_edge` wall gets <facade>_sign mapped once across
-    it), a flat roof. Returns ({material: [parts]}, closed footprint for the collision)."""
+    """A building from its footprint: walls from below the ground to `height` above its highest corner - or above the
+    ground at `base_at` (a door at the foot of a bank) - in the facade material, u in FACADE_TILE_M metres along them;
+    the `sign_edge` wall gets <facade>_sign mapped once across it, `signs` {edge: material} other walls likewise. The
+    roof is flat, or falls `roof_drop` m from the sign wall to the back. `overhang` {"height", "inset"}: below that
+    height the walls stand `inset` m further in. Returns ({material: [parts]}, closed footprint for the collision)."""
     fp = [tuple(p) for p in spec["footprint"]]
     sign = spec.get("sign_edge")  # edge k joins footprint points k and k + 1, as given
+    signs = {int(k): m for k, m in spec.get("signs", {}).items()}
     if sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(fp, fp[1:] + fp[:1])) < 0:
         fp = fp[::-1]  # counter-clockwise: walls face out; edge k of the given order is edge n - 2 - k now
         if sign is not None:
             sign = (len(fp) - 2 - sign) % len(fp)
-    gz = [ground(*p) for p in fp]
-    base, top = min(gz) - 0.2, max(gz) + spec["height"]
+        signs = {(len(fp) - 2 - k) % len(fp): m for k, m in signs.items()}
     facade = spec.get("facade", "club")
+    if sign is not None:
+        signs[sign] = facade + "_sign"
+    gz = [ground(*p) for p in fp]
+    zero = ground(*spec["base_at"]) if "base_at" in spec else min(gz) - 0.2  # the facade textures' lower edge
+    base, top = min(gz + [zero]) - (0.2 if "base_at" in spec else 0.0), (zero if "base_at" in spec else max(gz)) + spec["height"]
+    drop = spec.get("roof_drop", 0.0) if sign is not None else 0.0
+
+    def back(x, y):  # 0 on the sign wall .. 1 at the farthest corner
+        (ax, ay), (bx, by) = fp[sign], fp[(sign + 1) % len(fp)]
+        away = lambda p: abs((bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax))
+        return away((x, y)) / (max(away(p) for p in fp) or 1.0)
+    roof_z = (lambda x, y: top - drop * back(x, y)) if drop else (lambda x, y: top)
     roof_mat = spec.get("roof", "roof")
     out = {facade: [], roof_mat: []}
+    over = spec.get("overhang")
+    split = zero + over["height"] if over else base
+    cx, cy = sum(p[0] for p in fp) / len(fp), sum(p[1] for p in fp) / len(fp)
     run = 0.0
     for k, (a, b) in enumerate(zip(fp, fp[1:] + fp[:1])):
         d = math.dist(a, b)
-        v = [(a[0], a[1], base), (b[0], b[1], base), (b[0], b[1], top), (a[0], a[1], top)]
-        if k == sign:
-            out.setdefault(facade + "_sign", []).append((v, [[0, 1, 2, 3]], [(0, 0), (1, 0), (1, 1), (0, 1)]))
-        else:
-            t = FACADE_TILE_M.get(facade, 4.0)
-            out[facade].append((v, [[0, 1, 2, 3]], [(run / t, 0), ((run + d) / t, 0), ((run + d) / t, 1), (run / t, 1)]))
+        mat = signs.get(k, facade)
+        t = d if k in signs else FACADE_TILE_M.get(facade, 4.0)
+        u0 = 0.0 if k in signs else run / t
+        v_at = lambda z: (z - zero) / (top - zero)
+
+        def wall(p, q, zs, us):
+            v = [(*p, zs[0]), (*q, zs[0]), (*q, zs[2]), (*p, zs[1])]
+            out.setdefault(mat, []).append((v, [[0, 1, 2, 3]], [(us[0], v_at(zs[0])), (us[1], v_at(zs[0])),
+                                                                (us[1], v_at(zs[2])), (us[0], v_at(zs[1]))]))
+        wall(a, b, (split, roof_z(*a), roof_z(*b)), (u0, u0 + d / t))
+        if over:  # the lower storey, shrunk towards the middle
+            f = 1 - 2 * over["inset"] / d
+            low = lambda p: (cx + (p[0] - cx) * f, cy + (p[1] - cy) * f)
+            wall(low(a), low(b), (base, split, split), (u0 + (1 - f) / 2 * d / t, u0 + (1 + f) / 2 * d / t))
         run += d
-    out[roof_mat].append(_plate(fp, lambda x, y: top - GROUND_SINK_M + 0.02, cell=100.0))
-    aw = spec.get("awning")  # a sloping canopy over the sign wall's windows (the booth's, brown sheet)
+    if over:  # its ceiling, seen from below
+        out[facade].append(([(*p, split) for p in fp], [list(range(len(fp)))[::-1]], [(0.02, 0.45)] * len(fp)))
+    out[roof_mat].append(_plate(fp, lambda x, y: roof_z(x, y) - GROUND_SINK_M + 0.02, cell=100.0))
+    aw = spec.get("awning")  # a sloping canopy or mansard over the sign wall's windows (the booth's black tiles)
     if aw and sign is not None:
         a, b = fp[sign], fp[(sign + 1) % len(fp)]
         d = math.dist(a, b)
-        ox, oy = (b[1] - a[1]) / d * aw["depth"], -(b[0] - a[0]) / d * aw["depth"]  # out of the wall (CCW footprint)
+        tx, ty, s = (b[0] - a[0]) / d, (b[1] - a[1]) / d, aw.get("side", 0.0)
+        a, b, d = (a[0] - s * tx, a[1] - s * ty), (b[0] + s * tx, b[1] + s * ty), d + 2 * s
+        ox, oy = ty * aw["depth"], -tx * aw["depth"]  # out of the wall (CCW footprint)
         z1, z2 = top - aw.get("from_top", 0.3), top - aw.get("from_top", 0.3) - aw["drop"]
-        v = [(a[0], a[1], z1), (b[0], b[1], z1), (b[0] + ox, b[1] + oy, z2), (a[0] + ox, a[1] + oy, z2)]
-        out.setdefault(aw.get("material", "roof_red"), []).append(
-            (v, [[0, 3, 2, 1], [0, 1, 2, 3]], [(0, 0), (d / 4, 0), (d / 4, aw["depth"] / 4), (0, aw["depth"] / 4)]))
+        v = [(*a, z1), (*b, z1), (b[0] + ox, b[1] + oy, z2), (a[0] + ox, a[1] + oy, z2)]
+        w, h = AWNING_TILE_M
+        slope = math.hypot(aw["depth"], aw["drop"]) / h
+        mat = aw.get("material", "roof_red")
+        out.setdefault(mat, []).append((v, [[0, 3, 2, 1], [0, 1, 2, 3]], [(0, slope), (d / w, slope), (d / w, 0), (0, 0)]))
+        for p, tri in ((a, [0, 1, 2]), (b, [2, 1, 0])):  # its ends
+            out[mat].append(([(*p, z1), (*p, z2), (p[0] + ox, p[1] + oy, z2)], [tri], [(0.06, 0.9), (0.06, 0.5), (0.08, 0.5)]))
+    for x, y in spec.get("floodlights", []):  # LED panels on bent poles at the roof's edge
+        g = roof_z(x, y) - 0.3
+        out.setdefault("lamp", []).extend([_cuboid(x, y, g, 0.06, 0.06, 1.2, 1.0, 0.0, (0.0, 0.0, 0.5, 1.0)),
+                                           _cuboid(x, y, g + 1.15, 0.08, 0.2, 0.6, 1.0, 0.0, (0.5, 0.0, 1.0, 1.0))])
     return out, fp + [fp[0]]
+
+
+AWNING_TILE_M = (1.44, 1.2)  # textures.pantile
+CONE_M = (0.16, 0.025, 0.7, 0.36)  # traffic cone: radius at the foot and the top, height, side of its base plate
+
+
+def _cone(x, y, ground):
+    """A traffic cone (visual only: the real ones fly away)."""
+    r0, r1, h, plate = CONE_M
+    z, n = ground(x, y), 10
+    v, f, uv = [], [], []
+    for k in range(n + 1):
+        c, s = math.cos(2 * math.pi * k / n), math.sin(2 * math.pi * k / n)
+        v += [(x + r0 * c, y + r0 * s, z + 0.03), (x + r1 * c, y + r1 * s, z + h)]
+        uv += [(k / n, 0.0), (k / n, 1.0)]
+        if k:
+            f.append([2 * k - 2, 2 * k, 2 * k + 1, 2 * k - 1])
+    return [(v, f, uv), _cuboid(x, y, z - 0.03, plate, plate, 0.06, 1.0, 0.0, (0.0, 0.0, 1.0, 0.1))]
+
+
+ROAD_TEXT_M = (7.2, 0.65)  # textures.road_text
+
+
+def _road_text(spec, zfn):
+    """The name painted on the asphalt: a strip from `at` (the first letter's foot) along `dir`, following the road."""
+    (x, y), (dx, dy) = spec["at"], spec["dir"]
+    d = math.hypot(dx, dy)
+    dx, dy = dx / d, dy / d
+    n, (length, tall) = 14, ROAD_TEXT_M
+    v, uv = [], []
+    for k in range(n + 1):
+        for e in (0, 1):  # the letters' tops to the left of the reading direction
+            px, py = x + dx * length * k / n - dy * tall * e, y + dy * length * k / n + dx * tall * e
+            v.append((px, py, zfn(px, py)))
+            uv.append((k / n, float(e)))
+    return v, [[2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1] for k in range(n)], uv
+
+
+def _landmarks(specs, height):
+    """What stands out on the skyline (features "landmarks"), {material: [parts]}; `height` = ground. Kinds:
+    "tower": walls `height` m up a four-sided footprint, `material` once per side, battlements if `merlons`;
+    "gable": a roof (`roof`) with its ridge along the first side, walls and gables in `material` (8 m tile);
+    "silo": a drum of radius `radius` to `wall` m, a dome to `top` m; "monument": a head on a pillar;
+    "steps": a flight up the hill (_stairs without its railing)."""
+    out = {}
+    add = lambda mat, part: out.setdefault(mat, []).append(part)
+    for s in specs:
+        if s["kind"] == "steps":
+            for part in _stairs(s, lambda x, y: height(x, y) + 0.12)[0]:
+                add("concrete", part)
+        elif s["kind"] in ("tower", "gable"):
+            fp = [tuple(p) for p in s["footprint"]]  # counter-clockwise
+            base = sum(height(*p) for p in fp) / 4
+            z0, eave = min(height(*p) for p in fp) - 0.3, base + s["height"]
+            tile = None if s["kind"] == "tower" else 8.0
+            for a, b in zip(fp, fp[1:] + fp[:1]):
+                u, v = (1.0, 1.0) if tile is None else (max(1, round(math.dist(a, b) / tile)), s["height"] / tile)
+                add(s["material"], ([(*a, z0), (*b, z0), (*b, eave), (*a, eave)], [[0, 1, 2, 3]], [(0, 0), (u, 0), (u, v), (0, v)]))
+            if s["kind"] == "tower":
+                add("roof", (([(*p, eave - 0.3) for p in fp]), [[0, 1, 2, 3]], [(0, 0), (2, 0), (2, 2), (0, 2)]))
+                m = s.get("merlons", 0)
+                for a, b in zip(fp, fp[1:] + fp[:1]):
+                    d = math.dist(a, b)
+                    ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+                    for k in range(m):
+                        t = (k + 0.5) / m
+                        add(s["material"], _cuboid(a[0] + (b[0] - a[0]) * t - uy * 0.25, a[1] + (b[1] - a[1]) * t + ux * 0.25,
+                                                   eave - 0.3, d / m * 0.6, 0.5, 1.5, ux, uy, (0.2, 0.93, 0.35, 0.96)))
+                continue
+            ridge, o = base + s["ridge"], 0.5
+            mid = lambda p, q: ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+            m0, m1 = mid(fp[3], fp[0]), mid(fp[1], fp[2])
+            for p, q, m in ((fp[1], fp[2], m1), (fp[3], fp[0], m0)):
+                add(s["material"], ([(*p, eave), (*q, eave), (*m, ridge)], [[0, 1, 2]], [(0.05, 0.05), (0.14, 0.05), (0.1, 0.1)]))
+            L, half = math.dist(fp[0], fp[1]), math.dist(fp[1], fp[2]) / 2
+            ov = lambda e, m: (e[0] + (e[0] - m[0]) * o / half, e[1] + (e[1] - m[1]) * o / half, eave - (ridge - eave) * o / half)
+            for e0, e1, r0, r1 in ((fp[0], fp[1], m0, m1), (fp[2], fp[3], m1, m0)):
+                add(s["roof"], ([ov(e0, r0), ov(e1, r1), (*r1, ridge), (*r0, ridge)], [[0, 1, 2, 3], [3, 2, 1, 0]],
+                                [(0, 0), (L / 8, 0), (L / 8, half / 6), (0, half / 6)]))
+        elif s["kind"] == "silo":
+            (x, y), r, n = s["at"], s["radius"], 32
+            z = height(x, y)
+            rings = [(r, z - 1), (r, z + s["wall"])]
+            rings += [(max(r * math.cos(math.pi / 2 * k / 6), 0.18 * r), z + s["wall"] + (s["top"] - s["wall"]) * math.sin(math.pi / 2 * k / 6))
+                      for k in range(1, 7)]
+            v = [(x + q * math.cos(2 * math.pi * k / n), y + q * math.sin(2 * math.pi * k / n), h) for q, h in rings for k in range(n + 1)]
+            uv = [(k / n * 8, (h - z) / 16) for _, h in rings for k in range(n + 1)]
+            f = [[i * (n + 1) + k, i * (n + 1) + k + 1, (i + 1) * (n + 1) + k + 1, (i + 1) * (n + 1) + k]
+                 for i in range(len(rings) - 1) for k in range(n)]
+            add("silo", (v, f, uv))
+            add("silo", _cuboid(x, y, z + s["top"] - 1, 0.36 * r, 0.36 * r, 3.5, 1.0, 0.0, (0.1, 0.1, 0.3, 0.3)))
+        elif s["kind"] == "monument":
+            (x, y), w = s["at"], s["width"]
+            z, t = height(x, y), math.radians(s.get("turn", 0.0))
+            ux, uy = math.cos(t), math.sin(t)
+            add("concrete", _cuboid(x, y, z - 0.3, 0.75 * w, 0.75 * w, s["pillar"] + 0.3, ux, uy, (0.0, 0.0, 0.5, 0.5)))
+            add("monument", _cuboid(x, y, z + s["pillar"], w, w, s["head"], ux, uy, (0.0, 0.0, 1.0, 1.0)))
+            low = [(sa * w / 2, sb * w / 2) for sa, sb in ((-1, -1), (-1, 1), (1, 1), (1, -1))]  # the head's underside
+            add("concrete", ([(x + a * ux - b * uy, y + a * uy + b * ux, z + s["pillar"]) for a, b in low], [[0, 1, 2, 3]], [(0, 0)] * 4))
+        else:
+            raise ValueError(f"unknown landmark kind {s['kind']}")
+    return out
 
 
 def _board(spec, ground):
@@ -975,10 +1260,19 @@ def _stairs(spec, ground):
     for k in range(n):
         cx, cy = ax + ux * tread * (k + 0.5), ay + uy * tread * (k + 0.5)
         h = za + rise * (k + 1)  # top of step k
+        if spec.get("open"):  # a steel flight: thin treads between two stringers (below)
+            steps.append(_cuboid(cx, cy, h - 0.04, tread + 0.02, w, 0.04, ux, uy, (0.0, 0.0, 0.5, 1.0)))
+            continue
         low = min(ground(cx - ux * tread / 2, cy - uy * tread / 2), ground(cx + ux * tread / 2, cy + uy * tread / 2))
         steps.append(_cuboid(cx, cy, low - 0.1, tread, w, h - low + 0.1, ux, uy, (0.0, 0.0, 1.0, 1.0)))
     rail = []
     nx, ny = -uy, ux
+    if spec.get("open"):
+        for e in (-1, 1):
+            p = (ax + e * w / 2 * nx, ay + e * w / 2 * ny)
+            q = (bx + e * w / 2 * nx, by + e * w / 2 * ny)
+            steps.append(([(*p, za - 0.1), (*q, zb - 0.15), (*q, zb + 0.05), (*p, za + 0.1)], [[0, 1, 2, 3], [3, 2, 1, 0]],
+                          [(0.25, 0.5)] * 4))
     posts = max(2, round(run / 1.5) + 1)
     for side in (1, -1):
         ox, oy = side * (w / 2 + 0.05) * nx, side * (w / 2 + 0.05) * ny
@@ -1179,12 +1473,12 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
 
     every = [True] * n
     road_l, road_r = rows(half), rows([-h for h in half])
-    # one quad across per sample: keep it so. A dense grid (0.5 m cells, 70k triangles, for bumps) made AC lose the
-    # asphalt for metres on the straights - the kart sank onto the terrain 5 cm below (GRASS: 3 cm sine bumps) and
-    # was thrown up at 50-65 km/h (replays 2026-11-05/06); on this mesh it rides at a constant height
-    objects = [_merge("1ROAD", "road", [_strip(road_r, road_l, every, False)])]
-    # asphalt texture in plan (like the plates): along-track UVs squeeze it at the inside of a hairpin
-    objects[0]["uvs"] = [(v[0] / ROAD_UV_M, v[1] / ROAD_UV_M) for v in objects[0]["verts"]]
+    # TEST 2026-11-06: a dense grid as one object (0.5 m cells, 70k triangles, for bumps) made AC lose the asphalt
+    # for metres on the straights - the kart sank onto the terrain 5 cm below (GRASS: 3 cm sine bumps) and was
+    # thrown up at 50-65 km/h (replays 2026-11-05/06). The same grid, flat, in ROAD_NAMES pieces as Kunos split
+    # their roads - if the kart keeps a constant height over it, bumps can follow
+    # asphalt texture in plan (like the plates): along-track UVs would squeeze it at the inside of a hairpin
+    objects = [_merge(name, "road", [piece]) for name, piece in zip(ROAD_NAMES, _road_mesh(samples, left, half))]
     # painted lines: visual only (no digit prefix = no physics in AC), lifted 5 mm so they don't z-fight the asphalt
     lift, lw = 0.005, cfg["line_width_m"]
     edge_lines = [_strip(rows([side * (h - lw - 0.05) for h in half], lift), rows([side * (h - 0.05) for h in half], lift),
@@ -1282,8 +1576,9 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
                                              colour=grp.get("tyres")).items():
                 if part[1]:
                     stacks[colour].append(part)
-            walls += _barrier([(p[0] - 0.2, p[1]), (p[0] + 0.2, p[1])], ground_z, ht, 2 * TYRE_R * 0.9)
-    for c, parts in stacks.items():  # visual only; flat shaded (crisp edges), so split to stay under the KN5 limit
+            if ht >= 0.3:  # a single tyre lying flat doesn't collide, as the apex markers: a box that low is a ramp
+                walls += _barrier([(p[0] - 0.2, p[1]), (p[0] + 0.2, p[1])], ground_z, ht, 2 * TYRE_R * 0.9)
+    for c, parts in stacks.items():  # visual only; split to stay under the KN5 vertex limit
         objects += _chunks(f"TYRES_{c.split('_')[1].upper()}", c, parts)
     if (features or {}).get("trees"):  # scenery only: no digit prefix = no physics; lit from above (normal_up)
         objects.append({**_merge("TREES", "tree", [_trees(features["trees"], ground_z)]), "normal_up": True})
@@ -1374,6 +1669,8 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
                     _merge(f"BLDG_RAIL_{st['name'].upper()}", "lamp" if st.get("rail") == "galv" else "railing", rail)]
     if lamp_parts:
         objects.append(_merge("LAMPS", "lamp", lamp_parts))
+    if feats.get("cones"):
+        objects.append(_merge("CONES", "cone", [part for c in feats["cones"] for part in _cone(*c, ground_z)]))
     objects = [o if o["name"] != "1WALL" else _merge("1WALL", "collider", walls) for o in objects]
 
     # painted markings (visual only, lifted like the edge lines; the chequered line a little higher where they cross)
@@ -1407,6 +1704,8 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     for ar in (features or {}).get("arrows", []):
         marks.setdefault(f"paint_{ar.get('colour', 'white')}", []).extend(
             _arrow(ar["at"], ar["dir"], ar.get("length", 1.5), on_any))
+    if (features or {}).get("road_text"):
+        objects.append(_merge("LINES_TEXT", "road_text", [_road_text(features["road_text"], on_road(2 * lift))]))
     for mat, parts in marks.items():
         objects.append(_merge(f"LINES_{mat.split('_')[1].upper()}_ROAD", mat, parts))
     empties = _empties(cfg, samples, tang, left, ds, features,
@@ -1432,7 +1731,10 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     objects.append(_merge("2GRASS", "ground", [terrain_mesh()]))
     if surroundings:  # the land round the terrain: distant ground, buildings, trees
         centre = (sum(s[0] for s in samples) / n, sum(s[1] for s in samples) / n)
-        objects += _surroundings(surroundings, extent, ground_z, centre)[1]
+        height, far = _surroundings(surroundings, extent, ground_z, centre)
+        objects += far
+        for mat, parts in _landmarks((features or {}).get("landmarks", []), height).items():
+            objects.append(_merge(f"FAR_MARK_{mat.upper()}", mat, parts))
     objects = [o for o in objects if o["faces"]]
 
     def photo_uv(ph):  # local metres -> UV of that photo: its affine (EPSG:2180, turned) or its axis-aligned extent
@@ -1449,7 +1751,7 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     if photo:  # orthophoto draped over the terrain and the run-off grass: planar UVs over the photo's extent
         out = []
         for o in objects:
-            if o["name"] in ("1ROAD", "2ROAD", "1PIT") and photo_near:
+            if o["name"] in ROAD_NAMES + ("2ROAD", "1PIT") and photo_near:
                 # asphalt on the sharp photo's UVs: its brightness map (rubbered line, darker / lighter sections)
                 # is the base, the 8 m asphalt tile the detail on top (ksMultilayer, multR = photo / ROAD_UV_M)
                 out.append(drape(o, "road", photo_near))
@@ -1680,7 +1982,9 @@ def validate(cfg, pts, geo):
 
     # barrier footprint (centre line +- half thickness) vs asphalt and kerbs; tyres on a kerb can be real (apex markers)
     quads = {o["name"]: [[o["verts"][i] for i in f] for f in o["faces"]] for o in geo["objects"]
-             if o["name"] == "1ROAD" or o["name"] in KERB_OBJECTS}
+             if o["name"] in KERB_OBJECTS}
+    rl, rr = geo["polylines"]["road_l"], geo["polylines"]["road_r"]  # the asphalt, one quad per sample (its mesh is
+    quads["1ROAD"] = [[rr[i], rr[i + 1], rl[i + 1], rl[i]] for i in range(len(rl) - 1)]  # far denser)
     ht = cfg["wall_thickness_m"] / 2
 
     def inside(p, poly):
@@ -1709,12 +2013,13 @@ def validate(cfg, pts, geo):
             errors.append(f"barrier {name} stands on the asphalt - move it in data/features.json")
         elif on & KERB_OBJECTS and name not in geo.get("on_kerb", ()):
             warnings.append(f"barrier {name} stands on a kerb - fine if the tyres really lie there (check the overlay)")
+    road_faces = sum(len(o["faces"]) for o in geo["objects"] if o["name"] in ROAD_NAMES)
+    if not road_faces or road_faces % (len(sm) * ROAD_SUB):  # whole rows of the grid round the lap = no holes
+        errors.append(f"the asphalt has {road_faces} quads for {len(sm)} samples - it has holes")
     for o in geo["objects"]:
         n_ac = ac_vertex_count(o)
         if n_ac >= 65535:
             errors.append(f"{o['name']}: {n_ac} vertices in ksEditor, KN5 limit is 65534 per object - split it")
-        if o["name"] == "1ROAD" and len(o["faces"]) != len(sm):  # one quad per sample = no holes
-            errors.append(f"1ROAD has {len(o['faces'])} quads for {len(sm)} samples - asphalt has holes")
         wall = o["name"].endswith("WALL")  # vertical sides are fine, upside-down not
         # tyre bulges face down below their widest point, tree planes are vertical and double-sided: only degenerate counts
         round_ = o["name"].startswith(("TYRES_",) + SCENERY_PREFIXES)

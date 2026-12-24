@@ -9,7 +9,9 @@ Texel sizes match the UVs written by trackgen (UV_M = 4 m per tile, ROAD_UV_M = 
 per 8 m and concrete 1024 px per 4 m (4 mm/px), kerbs 256 px across the kerb (u 0..1) x 1024 px per 4 m along it.
 """
 import functools
+import math
 import os
+import re
 
 import numpy as np
 
@@ -128,15 +130,70 @@ def chequer(w=128, h=512, rows=3, squares=16, seed=90):
     return np.clip(albedo * (1 + 0.04 * grain[..., None]), 0, 1), 0.3 * grain
 
 
-def tyre(colour, size=256, seed=70):
-    """Painted tyre stack (u around, v up): paint worn through to black rubber, mud near the ground, fine grain."""
-    s = (size, size)
-    v = (np.arange(size)[:, None] + 0.5) / size * np.ones((1, size))
-    grain, worn, mud = noise(s, 1.2, seed), noise(s, 6, seed + 1), noise(s, 14, seed + 2)
-    albedo = np.clip(np.asarray(colour) * (0.9 + 0.08 * grain[..., None]), 0, 1)
-    albedo = mix(albedo, RUBBER, 0.85 * smoothstep(1.0, 1.8, worn))
-    albedo = mix(albedo, DIRT, 0.7 * smoothstep(0.35, 0.0, v) * smoothstep(-1.0, 0.6, mud))
-    return np.clip(albedo, 0, 1), 0.6 * grain - 0.8 * smoothstep(1.0, 1.8, worn)
+TREAD_BLOCKS = 64  # tread blocks round a 0.6 m tyre (~3 cm each)
+
+
+def tyre(colour, painted=True, w=1024, h=512, seed=70):
+    """A tyre stack's texture, in the rows of trackgen.TYRE_V (u = once round, 1.8 mm/px; v = the rows):
+    - "bottom" / "side": one tyre's outside from the groove below it to the groove above (f = 0..1, trackgen's
+      TYRE_SIDE): sidewall, shoulder, tread (two grooves round it, slanted blocks), shoulder, sidewall. Shaded
+      darker into the grooves, where the next tyre's sidewall shades it. The bottom tyre also has mud and grass
+      stains thrown up from the ground;
+    - "top": the top tyre's upper sidewall seen from above, outer edge (0) to the bead (1): fine rings round it,
+      a band of raised lettering, dust and bits of leaves lying on it;
+    - "hole": the inside of the bead going down, unpainted rubber getting dark; "floor": nearly black.
+    Painted tyres (red / yellow): brushed paint, chipped and rubbed down to the black rubber on the tread blocks'
+    edges; unpainted ones ("black"): dusty, sun-greyed rubber."""
+    from trackgen import TYRE_V
+    s = (h, w)
+    v = (np.arange(h)[:, None] + 0.5) / h * np.ones((1, w))
+    u = (np.arange(w)[None, :] + 0.5) / w * np.ones((h, 1))
+    grain, chips, grime, mud_n = (noise(s, sig, seed + k) for k, sig in enumerate((1.0, 2.5, 25.0, 12.0)))
+    brush = noise_dir(s, 60, 1.2, 0.0, seed + 4)  # brush strokes along u
+    rubber = mix(np.full(s + (3,), RUBBER), (0.16, 0.15, 0.14), 0.5 * smoothstep(-0.5, 1.5, grime))  # sun, dust
+    paint = np.asarray(colour) * (1 + 0.06 * brush + 0.03 * grain)[..., None]
+    albedo, height = np.zeros(s + (3,)), np.zeros(s)
+
+    def region(name):
+        v0, v1 = TYRE_V[name]
+        return (v >= v0) & (v < v1), (v - v0) / (v1 - v0)
+
+    for name in ("bottom", "side"):
+        m, f = region(name)
+        tread = smoothstep(0.17, 0.25, f) * smoothstep(0.83, 0.75, f)
+        rib = np.minimum(np.abs(f - 0.38), np.abs(f - 0.62)) < 0.03  # the two grooves round the tread
+        block = ((u * TREAD_BLOCKS + 1.5 * (f - 0.5)) % 1.0) < 0.22  # slanted grooves across it, beside the ribs
+        groove = (tread > 0.5) & (rib | (block & (np.abs(f - 0.5) > 0.12)))
+        side_ring = 0.15 * np.sin(2 * np.pi * f * 14) * (1 - tread)  # moulded rings on the sidewalls
+        hgt = tread * 0.6 + side_ring - 1.0 * groove
+        shade = (0.45 + 0.55 * smoothstep(0.0, 0.22, f) * smoothstep(1.0, 0.78, f)) * np.where(groove, 0.55, 1.0)
+        if painted:  # chipped, more where the tread sticks out; bare rubber deep in the grooves between tyres
+            rub = smoothstep(1.5, 2.3, chips + 0.5 * tread * (~groove))
+            col = mix(paint, rubber, np.clip(rub + smoothstep(0.08, 0.0, np.minimum(f, 1 - f)), 0, 1))
+        else:
+            col = mix(rubber, (0.20, 0.19, 0.18), 0.35 * tread * (~groove) * smoothstep(-1.0, 1.0, grain))
+        col = col * shade[..., None]
+        if name == "bottom":  # black streaks where karts rubbed along; mud and grass stains up from the ground
+            marks = smoothstep(1.3, 2.4, noise_dir(s, 90, 2.0, 0.0, seed + 6)) * tread
+            col = mix(col, RUBBER, 0.8 * marks)
+            mud = smoothstep(0.6, 0.05, f + 0.15 * mud_n) * smoothstep(-1.2, 0.5, mud_n)
+            col = mix(col, DIRT, 0.7 * mud)
+            col = mix(col, (0.16, 0.22, 0.08), 0.25 * smoothstep(0.3, 0.0, f) * smoothstep(0.0, 1.5, chips))
+            hgt = hgt + 0.3 * mud
+        albedo[m], height[m] = col[m], hgt[m]
+    m, f = region("top")
+    letters = (np.abs(f - 0.45) < 0.12) & (noise(s, 2.0, seed + 5) > 0.9) & ((u * 24) % 1.0 < 0.8)
+    hgt = 0.2 * np.sin(2 * np.pi * f * 10) + 0.8 * letters
+    col = mix(paint, rubber, smoothstep(1.3, 2.0, chips) + 0.6 * smoothstep(0.75, 1.0, f)) if painted else rubber
+    col = mix(col * (1 - 0.35 * f)[..., None], (0.42, 0.37, 0.28), 0.3 * smoothstep(0.5, 2.0, grime + grain))
+    albedo[m], height[m] = col[m], hgt[m]
+    m, f = region("hole")
+    col = mix(rubber, paint, (0.6 * smoothstep(0.2, 0.0, f)) if painted else 0 * f) * (1 - 0.75 * f)[..., None]
+    albedo[m], height[m] = col[m], 0.1 * grain[m]
+    m, f = region("floor")
+    albedo[m] = mix(np.full(s + (3,), 0.025), (0.09, 0.07, 0.04), 0.5 * smoothstep(0.5, 2.0, grime))[m]
+    height[m] = 0.0
+    return np.clip(albedo, 0, 1), height
 
 
 def noise_dir(shape, sig_along, sig_across, angle, seed):
@@ -307,19 +364,23 @@ def fence_wire(w=256, h=180, seed=155):
     return img
 
 
-def fence_mesh(w=512, h=384, cell_px=10, seed=150):
-    """Wire mesh fence, one 2.5 m x 1.8 m panel (trackgen.FENCE uv_m / height), RGBA, row 0 = bottom: diamond mesh
-    ~5 cm, galvanised grey, a tube along the top and the bottom; alpha 1 on the wire only (alpha test)."""
-    y, x = np.mgrid[0:h, 0:w]
-    a = ((x + y) % cell_px < 2) | ((x - y) % cell_px < 2)
-    rails = (y < 6) | (y >= h - 8)
-    wire = a | rails
-    tone = 0.55 + 0.06 * noise((h, w), 2.0, seed)
-    rgb = np.dstack((tone, tone + 0.01, tone + 0.02)) * np.where(rails, 0.85, 1.0)[..., None]
-    return np.dstack((np.clip(rgb, 0, 1), wire.astype(float)))
+def fence_mesh(w=1024, h=768, seed=150):
+    """Welded panel fence, one 2.5 m x 1.8 m tile (trackgen.FENCE uv_m x uv_h), RGBA: upright wires every ~5 cm and
+    stronger double bars across every 20 cm, dull galvanised (photos of the stands and the paddock, kartodrom-gostyn.pl,
+    July / September 2026). The alpha is blended (persistence.BLENDED), so from afar the mipmaps turn the wires into a
+    faint veil instead of glittering grain. No frame: the tile repeats up the fence."""
+    x, y = (np.arange(w) + 0.5) / w * 50, (np.arange(h) + 0.5) / h * 9  # wires, bars
+    away = lambda t, px: np.abs((t % 1.0) - 0.5) * px  # px to the nearest wire
+    up = np.clip(2.0 / 2 + 0.5 - away(x, w / 50), 0, 1)[None, :]
+    bars = np.clip(5.0 / 2 + 0.5 - away(y, h / 9), 0, 1)[:, None]
+    alpha = np.maximum(0.9 * up, bars)
+    tone = 0.40 + 0.03 * noise((h, w), 6.0, seed)  # the same colour between the wires: no dark fringes in the mipmaps
+    return np.dstack((np.clip(np.dstack((tone, tone + 0.01, tone + 0.025)), 0, 1), alpha))
 
 
 GLYPHS = {  # 5 x 7 block letters for the club sign (rows top to bottom)
+    "N": ["10001", "11001", "11001", "10101", "10011", "10011", "10001"],
+    "!": ["00100", "00100", "00100", "00100", "00100", "00000", "00100"],
     "K": ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
     "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
     "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
@@ -357,7 +418,7 @@ def _text(img, text, x0, y0, cell, colour):
 
 def _facade_base(w, h, colour, seed, grain=0.03):
     tone = noise((h, w), 1.5, seed) * grain + noise((h, w), 20, seed + 1) * grain * 0.8
-    return np.clip(np.asarray(colour) * (1 + tone[..., None]), 0, 1), 0.3 * noise((h, w), 1.0, seed + 2)
+    return np.clip(np.asarray(colour) * (1 + tone[..., None]), 0, 1), 0.08 * noise((h, w), 1.0, seed + 2)
 
 
 def _rect(img, height, ppm, x0, x1, z0, z1, colour, depth=-1.0):
@@ -382,72 +443,158 @@ def _chequer(img, height, ppm, x0, x1, z0, z1, sq, green=(0.08, 0.42, 0.20)):
                 _rect(img, height, ppm, x0 + j * sq, x0 + (j + 1) * sq, z0 + i * sq, z0 + (i + 1) * sq, green, 0.0)
 
 
-def club_facade(seed=200, ppm=48):
-    """The main club building, one 6 m x 7.5 m tile (trackgen FACADE_TILE_M): plain white render, a pair of narrow
-    vertical windows high up, a light grey plinth (photo of the building from the paddock, 2026)."""
+def club_facade(seed=200, ppm=64):
+    """The main club building, one 6 m x 7.5 m tile (trackgen FACADE_TILE_M): plain smooth render, a pair of narrow
+    vertical windows high up with sills, a light grey plinth (photo of the building from the paddock, 2026), a metal
+    flashing along the roof's edge, faint rain streaks below the sills and splashes above the plinth."""
     w, h = int(6.0 * ppm), int(7.5 * ppm)
-    img, ht = _facade_base(w, h, WALL_YELLOW, seed, grain=0.02)
+    img, ht = _facade_base(w, h, CLUB_WHITE, seed, grain=0.006)
+    ht *= 0.3
+    z = ((np.arange(h) + 0.5) / ppm)[:, None] * np.ones((1, w))
+    x = ((np.arange(w) + 0.5) / ppm)[None, :] * np.ones((h, 1))
+    streaks = np.clip(noise_dir((h, w), 60, 2.5, np.pi / 2, seed + 5), 0, 2)
+    under = sum(((x > x0 - 0.08) & (x < x0 + 0.53)).astype(float) for x0 in (2.2, 3.2)) * smoothstep(3.0, 4.6, z) * (z < 4.65)
+    dirt = 0.07 * streaks * under + 0.10 * smoothstep(1.0, 0.3, z) * (0.7 + 0.3 * streaks)
+    img = img * (1 - dirt)[..., None]
     _windows(img, ht, ppm, (2.2, 3.2), (4.7,), (0.45, 1.3))
+    for x0 in (2.2, 3.2):
+        _rect(img, ht, ppm, x0 - 0.1, x0 + 0.55, 4.58, 4.64, (0.60, 0.60, 0.58), 0.5)
+        _rect(img, ht, ppm, x0, x0 + 0.45, 5.55, 6.0, (0.22, 0.26, 0.31), -1.0)  # the sky in the upper pane
+        _rect(img, ht, ppm, x0, x0 + 0.45, 5.50, 5.55, (0.88, 0.88, 0.86), 0.2)
     _rect(img, ht, ppm, 0, 6.0, 0, 0.3, (0.62, 0.62, 0.60), 0.2)
-    return img, ht
+    _rect(img, ht, ppm, 0, 6.0, 7.34, 7.5, (0.33, 0.34, 0.36), 0.5)
+    return np.clip(img, 0, 1), ht
 
 
-# club, annex and booth repainted in the track's colours (project author, 2026): yellow walls, red accents where
+# the big club building is white (project author, 2026-12-23)
+CLUB_WHITE = (0.84, 0.84, 0.82)
+# annex and booth repainted in the track's colours (project author, 2026): yellow walls, red accents where
 # the green squares / bands / panels were
-WALL_YELLOW, ACCENT_RED = (0.93, 0.76, 0.20), (0.74, 0.10, 0.07)
+WALL_YELLOW, ACCENT_RED = (0.92, 0.75, 0.32), (0.70, 0.10, 0.09)
 ANNEX_PINK, ANNEX_GREEN = (0.62, 0.12, 0.09), ACCENT_RED  # plinth, accents
-FASCIA = 0.35  # the black edge under the annex roof
+ANNEX_H, FASCIA = 4.7, 0.6  # the annex (trackgen footprint height) and the black sheet edge under its roof
+
+
+def _fill(img, ht, ppm, pts, colour, depth=0.0):
+    """A painted polygon, corners in metres (x along the wall, z up), into albedo and height map (row 0 = bottom)."""
+    h, w = img.shape[:2]
+    j0, j1 = max(0, int(min(p[0] for p in pts) * ppm)), min(w, int(max(p[0] for p in pts) * ppm) + 1)
+    i0, i1 = max(0, int(min(p[1] for p in pts) * ppm)), min(h, int(max(p[1] for p in pts) * ppm) + 1)
+    if j0 >= j1 or i0 >= i1:
+        return
+    x, z = np.meshgrid((np.arange(j0, j1) + 0.5) / ppm, (np.arange(i0, i1) + 0.5) / ppm)
+    inside = np.zeros(x.shape, bool)
+    for (ax, az), (bx, bz) in zip(pts, list(pts[1:]) + [pts[0]]):
+        if az != bz:
+            inside ^= ((az > z) != (bz > z)) & (x < (bx - ax) * (z - az) / (bz - az) + ax)
+    img[i0:i1, j0:j1][inside] = colour
+    ht[i0:i1, j0:j1][inside] = depth
+
+
+def _slab(img, ht, ppm, x, z, w, h, colour, slant=0.4):
+    """The track's pattern: a parallelogram, bottom left at (x, z), leaning right by slant x its height."""
+    _fill(img, ht, ppm, [(x, z), (x + w, z), (x + w + slant * h, z + h), (x + slant * h, z + h)], colour)
+
+
+def _letters(img, text, x, z, cw, ch, colour, ppm, slant=0.0):
+    """Block letters, bottom left at (x, z) m, dots cw x ch m (5 x 7 a letter, 6 dots apart)."""
+    dummy = np.zeros(img.shape[:2])
+    for k, c in enumerate(text):
+        if c == "Ń":  # a full-height N, the accent above the line
+            c, a, b = "N", x + (6 * k + 2) * cw, z + 7.6 * ch
+            _fill(img, dummy, ppm, [(a + slant * 7 * ch, b), (a + cw + slant * 7 * ch, b), (a + 2.2 * cw + slant * 9 * ch, b + 1.6 * ch),
+                                    (a + 1.2 * cw + slant * 9 * ch, b + 1.6 * ch)], colour)
+        for r, row in enumerate(GLYPHS[c]):
+            for run in re.finditer("1+", row):
+                z0 = z + (6 - r) * ch
+                x0 = x + (6 * k + run.start()) * cw + slant * (6 - r) * ch
+                w = (run.end() - run.start()) * cw
+                _fill(img, dummy, ppm, [(x0, z0), (x0 + w, z0), (x0 + w + slant * ch, z0 + ch), (x0 + slant * ch, z0 + ch)], colour)
 
 
 def _annex_base(w, h, ppm, length, seed):
     img, ht = _facade_base(w, h, WALL_YELLOW, seed, grain=0.02)
-    _rect(img, ht, ppm, 0, length, 3.6 - FASCIA, 3.6, (0.09, 0.09, 0.10), 0.4)  # black fascia under the roof
-    _rect(img, ht, ppm, 0, length, 0, 0.32, ANNEX_PINK, 0.2)  # pink plinth
+    _rect(img, ht, ppm, 0, length, ANNEX_H - FASCIA, ANNEX_H, (0.05, 0.05, 0.06), 0.4)  # black ribbed sheet
+    ribs = (np.arange(w) % max(4, int(0.2 * ppm))) < max(1, int(0.03 * ppm))
+    img[int((ANNEX_H - FASCIA) * ppm):, ribs] = (0.10, 0.10, 0.12)
+    _rect(img, ht, ppm, 0, length, 0, 0.4, ACCENT_RED, 0.0)  # red plinth
     return img, ht
 
 
 def annex_facade(seed=205, ppm=64):
-    """The single-storey annex in front of the club building, one 4 m x 3.6 m tile: white, black fascia, pink plinth."""
-    w, h = int(4.0 * ppm), int(3.6 * ppm)
-    return _annex_base(w, h, ppm, 4.0, seed)
-
-
-def _stair_squares(img, ht, ppm, x0, z0, sq, steps, direction):
-    """Green squares stepping diagonally (the sign's pattern): one square up and `direction` across per step, a
-    second square beside it every other step."""
-    for k in range(steps):
-        x, z = x0 + direction * k * sq, z0 + k * sq
-        _rect(img, ht, ppm, x, x + sq, z, z + sq, ANNEX_GREEN, 0.0)
-        if k % 2 == 0:
-            x2 = x + direction * sq
-            _rect(img, ht, ppm, x2, x2 + sq, z, z + sq, ANNEX_GREEN, 0.0)
-
-
-def annex_sign(length=11.3, seed=215, ppm=80):
-    """The annex's front to the paddock, mapped once across the wall (`length` m x 3.6 m), as on the photo from the
-    paddock: dark green "Kartodrom Gostyń" top left, green stepped squares at both sides and a green panel on the
-    right, two brown roller shutters, posters, a light grey door, black fascia, pink plinth."""
-    w, h = int(length * ppm), int(3.6 * ppm)
-    img, ht = _annex_base(w, h, ppm, length, seed)
-    sq = 0.28
-    _stair_squares(img, ht, ppm, 0.2, 0.55, sq, 6, 1)
-    _stair_squares(img, ht, ppm, length - 0.75, 0.55, sq, 6, -1)
-    _rect(img, ht, ppm, length * 0.62, length * 0.80, 0.32, 2.6, ANNEX_GREEN, 0.0)  # green panel, right
-    rows = np.arange(h)
-    slats = (rows % int(0.08 * ppm)) < 2
-    for x0 in (length * 0.18, length * 0.48):  # roller shutters
-        _rect(img, ht, ppm, x0, x0 + 1.35, 1.35, 2.6, (0.36, 0.25, 0.18), -0.5)
-        i0, i1 = int(1.35 * ppm), int(2.6 * ppm)
-        band = img[i0:i1, int(x0 * ppm):int((x0 + 1.35) * ppm)]
-        band[slats[i0:i1]] *= 0.8
-    for x0, z0, ww, hh, col in ((length * 0.35, 1.9, 1.0, 0.8, (0.80, 0.80, 0.76)),  # posters
-                                (length * 0.20, 0.75, 1.2, 0.5, (0.55, 0.62, 0.72)),
-                                (length * 0.48, 0.75, 1.2, 0.5, (0.55, 0.62, 0.72))):
-        _rect(img, ht, ppm, x0, x0 + ww, z0, z0 + hh, col, 0.1)
-    _rect(img, ht, ppm, length * 0.83, length * 0.83 + 0.95, 0.32, 2.3, (0.78, 0.79, 0.80), -0.4)  # door
-    cell = max(1, int(0.32 / 7 * ppm))  # 0.32 m tall lettering just under the fascia
-    _text(img, "Kartodrom Gostyń", int(0.45 * ppm), int((FASCIA + 0.3) * ppm), cell, (0.50, 0.05, 0.04))
+    """The single-storey annex in front of the club building, one 4 m x ANNEX_H tile of its plain sides: yellow, red
+    slabs staggered under the roof, a red plinth (project author's photos, 2026)."""
+    img, ht = _annex_base(int(4.0 * ppm), int(ANNEX_H * ppm), ppm, 4.0, seed)
+    for x, z in ((0.2, 3.45), (1.55, 3.45), (2.35, 2.95)):
+        _slab(img, ht, ppm, x, z, 0.8, 0.42, ACCENT_RED)
     return img, ht
+
+
+def _banner_wall(img, ht, ppm, x0, x1, z0, z1, seed):
+    """The big vinyl banner on the annex: torn red streaks on yellow, GOKARTY !, the track's name and logo (the
+    sponsors' logos on the real one are left out)."""
+    h, w = img.shape[:2]
+    x, z = np.meshgrid((np.arange(w) + 0.5) / ppm, (np.arange(h) + 0.5) / ppm)
+    on = (x > x0) & (x < x1) & (z > z0) & (z < z1)
+    edge = 0.35 * (noise((h, w), 14, seed) + 0.6 * noise((h, w), 4, seed + 1))
+    streaks = np.sin((x - x0 - 0.18 * (z - z0)) / (x1 - x0) * 2 * np.pi * 3.5 + edge) > 0.15
+    img[on & ~streaks] = (0.90, 0.84, 0.16)
+    img[on & streaks] = (0.82, 0.13, 0.08)
+    ht[on] = 0.3
+    mid = (x0 + x1) / 2
+    _letters(img, "GOKARTY!", mid - 47 * 0.042 / 2 - 0.1, z1 - 0.72, 0.042, 0.078, (0.05, 0.05, 0.07), ppm, 0.2)
+    _letters(img, "KARTODROM GOSTYŃ", mid - 95 * 0.019 / 2, z1 - 1.05, 0.019, 0.03, (0.05, 0.05, 0.07), ppm, 0.15)
+    if os.path.exists(LOGO_PNG):
+        logo = read_png(LOGO_PNG)
+        for cx, cz, lh in ((x0 + 0.45, z1 - 0.32, 0.36), (x1 - 0.45, z1 - 0.32, 0.36), (mid, z0 + 0.65, 0.75)):
+            ph = int(lh * ppm)
+            pw = int(ph * logo.shape[1] / logo.shape[0])
+            small = _resample(logo, ph, pw)
+            i, j = int((cz - lh / 2) * ppm), int(cx * ppm) - pw // 2
+            a = small[..., 3:4]
+            img[i:i + ph, j:j + pw] = img[i:i + ph, j:j + pw] * (1 - a) + small[..., :3] * a
+
+
+def annex_sign(length=11.3, seed=215, ppm=100):
+    """The annex's front to the paddock, mapped once across the wall (`length` x ANNEX_H m), traced from the project
+    author's photo taken straight at it (2026): the white "Kartodrom Gostyń" panel with its red border, two windows
+    with dark shutter boxes, red slabs and fields, the GOKARTY banner, a red plinth; the door north of the banner."""
+    img, ht = _annex_base(int(length * ppm), int(ANNEX_H * ppm), ppm, length, seed)
+
+    def q(x, y):  # photo pixels (2048 wide) -> metres on the wall: its scale grows from 260 to 317 px/m to the right
+        return 0.2 + math.log(1 + 0.028 * x / 260) / 0.028, (1135 + 0.012 * x - y) / (260 + 0.028 * x)
+    fill = lambda pts, colour, depth=0.0: _fill(img, ht, ppm, [q(*p) for p in pts], colour, depth)
+    for pts in ([(145, 502), (283, 497), (311, 422), (172, 430)], [(218, 603), (365, 598), (400, 497), (258, 503)],
+                [(50, 703), (180, 698), (207, 627), (80, 632)], [(118, 828), (365, 822), (400, 700), (165, 705)],
+                [(0, 902), (75, 900), (105, 829), (0, 832)], [(243, 937), (400, 935), (400, 830), (285, 832)],
+                [(1805, 100), (1965, 90), (1998, 14), (1845, 24)], [(1893, 216), (2150, 205), (2200, 75), (1957, 90)],
+                # the field between and beside the windows, stepping up to the right one
+                [(850, 480), (850, 340), (1322, 308), (1362, 226), (1610, 208), (1590, 250), (1930, 268), (2400, 240),
+                 (2400, 1170), (1500, 1150), (1500, 480)]):
+        fill(pts, ACCENT_RED)
+    fill([(948, 453), (1100, 446), (1140, 367), (982, 379)], WALL_YELLOW)
+    border = [(50, 290), (112, 166), (398, 145), (410, 130), (448, 127), (462, 155), (670, 138), (700, 100), (1108, 70),
+              (1045, 222), (958, 230), (942, 258), (880, 260), (890, 240)]
+    fill(border, ACCENT_RED)
+    fill([(68, 280), (122, 176), (402, 155), (415, 140), (440, 138), (456, 165), (676, 148), (706, 111), (1090, 84),
+          (1035, 212), (950, 220), (934, 246), (897, 248), (906, 228)], (0.93, 0.93, 0.92))
+    (tx, tz), (te, _) = q(128, 262), q(1030, 200)
+    _letters(img, "Kartodrom Gostyń", tx, tz, (te - tx) / 95, 0.052, (0.13, 0.14, 0.16), ppm)
+    for x0, x1, y0, y1 in ((405, 850, 320, 560), (1420, 1932, 252, 540)):  # windows: shutter box, frame, two panes
+        (a, top), (b, _), (_, sill) = q(x0, y0), q(x1, y0), q(x0, y1)
+        top = 3.13
+        _rect(img, ht, ppm, a, b, top - 0.2, top, (0.13, 0.12, 0.13), 1.0)
+        _rect(img, ht, ppm, a + 0.05, b - 0.05, sill, top - 0.2, (0.90, 0.91, 0.91), 0.2)
+        m = (a + b) / 2
+        for c, d in ((a + 0.13, m - 0.05), (m + 0.05, b - 0.13)):
+            _rect(img, ht, ppm, c, d, sill, top - 0.28, (0.30, 0.40, 0.52), -0.6)
+    b0, b1 = q(368, 490)[0], q(1982, 430)[0]
+    _banner_wall(img, ht, ppm, b0, b1, 0.05, 2.42, seed + 3)
+    _rect(img, ht, ppm, 8.5, 9.5, 0.05, 2.15, (0.74, 0.75, 0.76), -0.4)  # door
+    _rect(img, ht, ppm, 8.62, 9.38, 1.1, 2.0, (0.16, 0.19, 0.22), -0.6)
+    for x, z in ((8.4, 2.75), (9.9, 2.3), (9.5, 3.2), (10.4, 1.5)):  # slabs towards the north corner
+        _slab(img, ht, ppm, x, z, 0.65, 0.42, WALL_YELLOW if z < 2.9 and x < 9 else ACCENT_RED)
+    return np.clip(img, 0, 1), ht
 
 
 BANNER_M = (3.0, 0.9)  # the vinyl banners on the fences: length x height (trackgen maps them once)
@@ -564,38 +711,181 @@ def red_roof(size=256, seed=245, colour=(0.62, 0.20, 0.15)):
     return np.clip(img, 0, 1), rib + 0.2 * g
 
 
-BOOTH_H, BOOTH_W = 5.0, 3.2  # the booth: two storeys, square (drone close-up)
+BOOTH_H, BOOTH_W = 5.8, 4.2  # the booth: floor of the door to the roof's front edge, and its width (surface model)
+BOOTH_FLOOR = 2.08  # the upper storey's underside; it juts out over the lower one
+
+
+def _booth_wall(ppm, seed):
+    img, ht = _facade_base(int(BOOTH_W * ppm), int(BOOTH_H * ppm), WALL_YELLOW, seed, grain=0.02)
+    return img, ht
 
 
 def booth_facade(seed=220, ppm=80):
-    """Race control booth side wall, one 3.2 m x 5 m tile (drone close-up): white panels, green stepped squares
-    across the upper storey, a dark fascia under the roof."""
-    w, h = int(BOOTH_W * ppm), int(BOOTH_H * ppm)
-    img, ht = _facade_base(w, h, WALL_YELLOW, seed, grain=0.02)
-    _rect(img, ht, ppm, 0, BOOTH_W, 0, 0.25, (0.62, 0.62, 0.60), 0.2)  # plinth
-    _rect(img, ht, ppm, 0, BOOTH_W, 2.45, 2.55, (0.75, 0.76, 0.75), 0.3)  # floor line between the storeys
-    _stair_squares(img, ht, ppm, 0.15, 2.75, 0.32, 6, 1)
-    _rect(img, ht, ppm, 1.6, BOOTH_W - 0.15, 3.0, 4.4, ANNEX_GREEN, 0.0)  # the big green panel
-    _rect(img, ht, ppm, 0, BOOTH_W, BOOTH_H - 0.25, BOOTH_H, (0.30, 0.32, 0.33), 0.4)  # fascia
+    """Race control booth, its plain sides (BOOTH_W x BOOTH_H, once per wall): yellow, red slabs stepping up."""
+    img, ht = _booth_wall(ppm, seed)
+    for k in range(7):
+        for x in ((1.9, 2.75) if k % 2 else (2.3,)):
+            _slab(img, ht, ppm, x + 0.05 * k, BOOTH_FLOOR + 0.05 + 0.42 * k, 0.42, 0.42, ACCENT_RED, 0.25)
     return img, ht
 
 
-def booth_sign(seed=225, ppm=100):
-    """The booth's front to the track, mapped once across the wall (3.2 m x 5 m): the light blue double door below,
-    a green band with stepped squares, the window band of the cabin above (under the awning), a dark fascia."""
-    w, h = int(BOOTH_W * ppm), int(BOOTH_H * ppm)
-    img, ht = _facade_base(w, h, WALL_YELLOW, seed, grain=0.02)
-    _rect(img, ht, ppm, 0, BOOTH_W, 0, 0.25, (0.62, 0.62, 0.60), 0.2)
-    _rect(img, ht, ppm, 1.0, 2.3, 0.25, 2.25, (0.55, 0.68, 0.76), -0.5)  # door
-    _rect(img, ht, ppm, 1.64, 1.66, 0.25, 2.25, (0.35, 0.45, 0.52), -0.6)  # its two leaves
-    _rect(img, ht, ppm, 0, BOOTH_W, 2.45, 2.85, ANNEX_GREEN, 0.0)  # green band under the windows
-    _stair_squares(img, ht, ppm, 0.1, 2.0, 0.22, 2, 1)
-    for k in range(3):  # three window panes with white frames
-        x0 = 0.12 + k * (BOOTH_W - 0.24) / 3
-        _rect(img, ht, ppm, x0, x0 + (BOOTH_W - 0.24) / 3, 2.95, 4.35, (0.92, 0.92, 0.90), 0.3)
-        _rect(img, ht, ppm, x0 + 0.06, x0 + (BOOTH_W - 0.24) / 3 - 0.06, 3.01, 4.29, (0.10, 0.12, 0.15), -1.0)
-    _rect(img, ht, ppm, 0, BOOTH_W, BOOTH_H - 0.25, BOOTH_H, (0.30, 0.32, 0.33), 0.4)
+def booth_side(seed=221, ppm=80):
+    """The booth's north wall: as the plain ones, with the upper storey's door near the front corner (right)."""
+    img, ht = booth_facade(seed, ppm)
+    _rect(img, ht, ppm, 2.95, 3.85, BOOTH_FLOOR + 0.05, 4.35, WALL_YELLOW, 0.3)
+    _rect(img, ht, ppm, 3.0, 3.8, BOOTH_FLOOR + 0.1, 4.3, (0.80, 0.62, 0.22), -0.4)
+    _rect(img, ht, ppm, 3.12, 3.68, 3.75, 4.2, (0.28, 0.33, 0.38), -0.7)
     return img, ht
+
+
+def booth_sign(seed=225, ppm=120):
+    """The booth's front to the track, mapped once across the wall (BOOTH_W x BOOTH_H), traced from the project
+    author's photo (autumn 2026): yellow brick pilasters, three big panes in white frames, the red field with the
+    track's slanted pattern, the red double door below. The tiled mansard over the windows is geometry (awning)."""
+    img, ht = _booth_wall(ppm, seed)
+    q = lambda x, y: ((x - 690) / 725 * BOOTH_W, (1375 - y) / 180)  # photo pixels -> metres
+    fill = lambda pts, colour, depth=0.0: _fill(img, ht, ppm, [q(*p) for p in pts], colour, depth)
+    fill([(770, 1000), (1410, 1000), (1410, 965), (1358, 965), (1358, 785), (770, 785)], ACCENT_RED)
+    fill([(690, 1000), (1305, 1000), (1326, 940), (1185, 937), (1212, 865), (1030, 862), (1003, 932), (690, 928)], WALL_YELLOW)
+    fill([(770, 898), (883, 898), (904, 840), (786, 840)], WALL_YELLOW)
+    for x0, x1 in ((690, 770), (1358, 1415)):  # brick pilasters: joints every 8 cm
+        (a, z0), (b, z1) = q(x0, 965), q(x1, 540)
+        z = np.arange(img.shape[0]) / ppm
+        rows = (z > z0) & (z < z1)
+        ja, jb = max(0, int(a * ppm)), int(b * ppm)
+        ht[rows, ja:jb] = 0.7
+        joint = rows & ((z % 0.08) < 0.012)
+        ht[joint, ja:jb] = 0.0
+        img[joint, ja:jb] *= 0.82
+    (a, z0), (b, z1) = q(772, 785), q(1355, 520)
+    _rect(img, ht, ppm, a, b, z0 - 0.05, z0, (0.10, 0.10, 0.11), 0.6)  # sill
+    _rect(img, ht, ppm, a, b, z0, z1, (0.90, 0.91, 0.92), 0.2)
+    for x0, x1 in ((780, 958), (978, 1146), (1166, 1342)):
+        (c, _), (d, _) = q(x0, 0), q(x1, 0)
+        i0, i1, j0, j1 = int((z0 + 0.06) * ppm), int(z1 * ppm), int(c * ppm), int(d * ppm)
+        ramp = np.linspace(0.75, 1.15, i1 - i0)[:, None, None]  # the sky in the glass, brighter towards the top
+        img[i0:i1, j0:j1] = np.asarray((0.34, 0.39, 0.43)) * ramp
+        ht[i0:i1, j0:j1] = -0.8
+    (a, _), (b, top) = q(938, 1375), q(1200, 1028)
+    _rect(img, ht, ppm, a, b, 0, top, ACCENT_RED, 0.2)
+    _rect(img, ht, ppm, (a + b) / 2 - 0.01, (a + b) / 2 + 0.01, 0, top, (0.3, 0.04, 0.03), -0.6)
+    _rect(img, ht, ppm, 0, BOOTH_W, BOOTH_FLOOR - 0.03, BOOTH_FLOOR, (0.55, 0.42, 0.12), -0.5)
+    return np.clip(img, 0, 1), ht
+
+
+def pantile(ppm=160):
+    """Black pressed-metal roof tiles, one 1.44 m x 1.2 m tile (8 pans, 3 courses): the booth's mansard."""
+    w, h = int(1.44 * ppm), int(1.2 * ppm)
+    x, z = np.meshgrid((np.arange(w) + 0.5) / w * 8, (np.arange(h) + 0.5) / h * 3)
+    wave = 0.5 + 0.5 * np.cos(2 * np.pi * x)
+    course = (z + 0.06 * np.cos(2 * np.pi * x)) % 1.0  # 0 at a course's lower lip
+    img = np.asarray((0.085, 0.09, 0.10)) * (0.75 + 0.6 * wave)[..., None]
+    img[course < 0.07] *= 0.45
+    return np.clip(img, 0, 1), 1.5 * wave + (1.0 - course)
+
+
+GARAGE_H = 3.0
+
+
+def garage_facade(seed=231, ppm=64):
+    """Kart garage by the paddock gate, a 3 m x 3 m tile of its plain sides: slate grey sheet (author's photos)."""
+    img, ht = _facade_base(int(3 * ppm), int(3 * ppm), (0.27, 0.31, 0.35), seed, grain=0.02)
+    _rect(img, ht, ppm, 0, 3, GARAGE_H - 0.1, GARAGE_H, (0.17, 0.19, 0.21), 0.5)
+    return img, ht
+
+
+def garage_sign(length=7.6, seed=232, ppm=80):
+    """Its front (`length` x 3 m, once): two wide up-and-over doors, light grey trims between them."""
+    img, ht = _facade_base(int(length * ppm), int(3 * ppm), (0.27, 0.31, 0.35), seed, grain=0.02)
+    trim = (0.44, 0.47, 0.50)
+    for x in (0, length / 2 - 0.09, length - 0.16):
+        _rect(img, ht, ppm, x, x + 0.18, 0, 2.9, trim, 0.6)
+    for x in (0.2, length / 2 + 0.11):
+        _rect(img, ht, ppm, x, x + length / 2 - 0.32, 0.03, 2.72, (0.31, 0.36, 0.41), -0.5)
+        _rect(img, ht, ppm, x, x + length / 2 - 0.32, 2.72, 2.8, trim, 0.2)
+    _rect(img, ht, ppm, 0, length, GARAGE_H - 0.1, GARAGE_H, (0.17, 0.19, 0.21), 0.5)
+    return img, ht
+
+
+def cone(ppm=128):
+    """Traffic cone: v up its side, orange-red with two white bands (u goes round)."""
+    img = np.ones((ppm, 32, 3)) * np.asarray((0.80, 0.13, 0.06))
+    for a, b in ((0.30, 0.48), (0.66, 0.82)):
+        img[int(a * ppm):int(b * ppm)] = (0.92, 0.92, 0.90)
+    return img, np.zeros((ppm, 32))
+
+
+ROAD_TEXT, ROAD_TEXT_M = "KARTODROM GOSTYŃ", (7.2, 0.65)  # trackgen.ROAD_TEXT_M: length x height, 0.5 m letters + the accent
+
+
+def road_text(seed=280, ppm=128):
+    """The track's name painted along the start straight, RGBA: worn white block letters, alpha outside them."""
+    w, h = int(ROAD_TEXT_M[0] * ppm), int(ROAD_TEXT_M[1] * ppm)
+    mask = np.zeros((h, w, 3))
+    _letters(mask, ROAD_TEXT, 0.0, 0.0, ROAD_TEXT_M[0] / 95, 0.5 / 7, 1.0, ppm)
+    worn = np.clip(0.9 + 0.12 * noise((h, w), 1.5, seed), 0, 1)
+    white = np.ones((h, w, 3)) * np.asarray(WHITE)
+    return np.dstack((white, mask[..., 0] * worn))
+
+
+# landmarks on the skyline (trackgen._landmarks)
+BRICK = (0.50, 0.24, 0.17)
+
+
+def _bricks(w, h, ppm, seed):
+    img, ht = _facade_base(w, h, BRICK, seed, grain=0.045)
+    img[(np.arange(h) % max(4, int(0.6 * ppm))) < 1] *= 0.86  # courses, as they read from 200 m and more
+    return img, ht * 0.3
+
+
+def _lancet(img, ht, ppm, cx, z0, w, h, colour):
+    """A pointed Gothic opening, its sill at z0."""
+    n = 8
+    arch = [(cx + w / 2 * math.cos(math.pi / 2 * k / n) ** 0.7, z0 + h - w + w * math.sin(math.pi / 2 * k / n)) for k in range(n + 1)]
+    left = [(2 * cx - x, z) for x, z in arch[::-1]]
+    _fill(img, ht, ppm, [(cx - w / 2, z0), (cx + w / 2, z0)] + arch + left, colour, -1.0)
+
+
+def church_tower(seed=290, ppm=24):
+    """The parish church tower (St Margaret's), one side 9.5 m x 41 m: brick, corner buttresses, louvred lancets."""
+    w, h = int(9.5 * ppm), int(41 * ppm)
+    img, ht = _bricks(w, h, ppm, seed)
+    for x0 in (0, 8.1):
+        _rect(img, ht, ppm, x0, x0 + 1.4, 0, 37.0, tuple(0.88 * c for c in BRICK), 0.5)
+    for z in (14.0, 25.0, 37.2, 40.0):
+        _rect(img, ht, ppm, 0, 9.5, z, z + 0.45, tuple(1.2 * c for c in BRICK), 0.8)
+    dark = (0.10, 0.08, 0.08)
+    _lancet(img, ht, ppm, 4.75, 29.0, 1.9, 6.2, dark)
+    _lancet(img, ht, ppm, 4.75, 16.5, 2.6, 7.6, dark)
+    for x in (2.4, 7.1):
+        _lancet(img, ht, ppm, x, 16.5, 1.2, 7.0, (0.58, 0.45, 0.36))  # blind, plastered niches
+    return np.clip(img, 0, 1), ht
+
+
+def church_wall(seed=291, ppm=32):
+    """Its nave, an 8 m x 8 m tile: brick, a tall lancet window between buttresses."""
+    img, ht = _bricks(8 * ppm, 8 * ppm, ppm, seed)
+    _lancet(img, ht, ppm, 4.0, 1.8, 1.7, 5.6, (0.11, 0.12, 0.14))
+    _rect(img, ht, ppm, 0.3, 1.2, 0, 7.2, tuple(1.12 * c for c in BRICK), 0.5)
+    return np.clip(img, 0, 1), ht
+
+
+def silo_wall(seed=293, ppm=16):
+    """The great silo north of the hill, a 16 m x 16 m tile: weathered light concrete, faint vertical joints."""
+    img, ht = _facade_base(16 * ppm, 16 * ppm, (0.64, 0.66, 0.67), seed, grain=0.03)
+    img[:, (np.arange(16 * ppm) % (2 * ppm)) < 1] *= 0.93
+    return img, ht
+
+
+def monument(seed=294, size=256):
+    """The monument's head on the castle hill, one side: rusty steel plates with the red cross pattée."""
+    img = np.ones((size, size, 3)) * np.asarray((0.34, 0.24, 0.17))
+    img *= 1 + 0.35 * noise((size, size), 18, seed)[..., None]
+    img[:, (np.arange(size) % (size // 3)) < 2] *= 0.6
+    x, z = np.meshgrid(np.linspace(-1, 1, size), np.linspace(-1, 1, size))
+    arm = lambda a, b: (np.abs(a) < 0.62) & (np.abs(b) < 0.09 + 0.33 * np.abs(a))
+    img[arm(x, z) | arm(z, x)] = (0.60, 0.13, 0.08)
+    return np.clip(img, 0, 1), np.zeros((size, size))
 
 
 def shed_facade(seed=230, ppm=80):
@@ -613,18 +903,69 @@ def shed_facade(seed=230, ppm=80):
     return np.clip(img, 0, 1), ht
 
 
-# houses round the track (the surroundings): plaster colours, one per material far_wall_<k>, and the tile size
-FAR_WALL_PLASTERS = [(0.86, 0.84, 0.79), (0.87, 0.79, 0.60), (0.69, 0.69, 0.67), (0.89, 0.84, 0.62)]
-FAR_WALL_TILE_M = (4.0, 3.0)  # one window bay along the wall x one storey (trackgen maps the walls with it)
+# houses round the track (the surroundings): plaster colours, one per material far_wall_<k> (trackgen.FAR_WALL_COLOURS):
+# white, cream, light grey, ochre, pale salmon, pale green
+FAR_WALL_PLASTERS = [(0.84, 0.83, 0.80), (0.84, 0.78, 0.66), (0.70, 0.70, 0.69), (0.80, 0.68, 0.47),
+                     (0.80, 0.66, 0.57), (0.71, 0.75, 0.65)]
 
 
-def house_facade(colour, seed, ppm=48):
-    """A plastered house wall seen from afar, one window bay of a storey (FAR_WALL_TILE_M): a white-framed window,
-    sill at 0.9 m; repeats along the wall and up it."""
-    w, h = int(FAR_WALL_TILE_M[0] * ppm), int(FAR_WALL_TILE_M[1] * ppm)
-    img, ht = _facade_base(w, h, colour, seed)
-    _windows(img, ht, ppm, [1.4], [0.9], (1.2, 1.4))
+def house_facade(colour, seed, ppm=36):
+    """A plastered house wall seen from afar: trackgen.FAR_WALL_TILES window bays x storeys (FAR_BAY_M x FAR_STOREY_M
+    each), white-framed windows with a sill, differing in what shows behind the glass - dark room, curtains, a roller
+    blind partly down. Plain plaster under the sills (trackgen.FAR_BLANK_V)."""
+    from trackgen import FAR_BAY_M, FAR_STOREY_M, FAR_WALL_TILES
+    nu, nv = FAR_WALL_TILES
+    w, h = round(nu * FAR_BAY_M * ppm), round(nv * FAR_STOREY_M * ppm)
+    img, ht = _facade_base(w, h, colour, seed, grain=0.012)
+    ht *= 0.5  # fine render: at this distance its relief would only glitter
+    rng = np.random.default_rng(seed)
+    ww, wh = 1.5, 1.4
+    for i in range(nu):
+        for j in range(nv):
+            x, z = (i + 0.5) * FAR_BAY_M - ww / 2, j * FAR_STOREY_M + 0.85
+            _rect(img, ht, ppm, x - 0.1, x + ww + 0.1, z - 0.14, z - 0.06, (0.52, 0.51, 0.49), 0.5)  # sill
+            _rect(img, ht, ppm, x - 0.07, x + ww + 0.07, z - 0.07, z + wh + 0.07, (0.86, 0.86, 0.84), 0.3)
+            for x0 in (x, x + ww / 2 + 0.03):  # two sashes, the glass lighter towards the top (the sky in it)
+                j0, j1, i0, i1 = (int(c * ppm) for c in (x0, x0 + ww / 2 - 0.03, z, z + wh))
+                t = np.linspace(0, 1, i1 - i0)[:, None, None]
+                glass = np.array((0.13, 0.16, 0.19)) * (1 - t) + np.array((0.30, 0.36, 0.42)) * t
+                if rng.random() < 0.45:
+                    glass = 0.5 * glass + 0.5 * np.array((0.62, 0.61, 0.57))  # curtains
+                img[i0:i1, j0:j1], ht[i0:i1, j0:j1] = glass, -0.6
+            if rng.random() < 0.3:
+                _rect(img, ht, ppm, x, x + ww, z + wh * rng.uniform(0.35, 0.8), z + wh, (0.68, 0.66, 0.61), 0.1)  # blind
     return np.clip(img, 0, 1), ht
+
+
+def hall_facade(seed=310, ppm=64):
+    """Warehouses and shops round the track (trackgen.FAR_HALL_TILE_M wide): light grey trapezoidal sheet with a
+    concrete plinth and a dark flashing at the eave. Two rows (v), each the whole height of a wall (~7 m): plain with a
+    strip of windows high up, and with a roller door and a side door (trackgen puts it on the side away from the track)."""
+    from trackgen import FAR_HALL_TILE_M
+    w, wall = int(FAR_HALL_TILE_M * ppm), 7.0
+    rows = []
+    for doors in (False, True):
+        h = int(wall * ppm)
+        img, ht = _facade_base(w, h, (0.63, 0.65, 0.66), seed + doors, grain=0.012)
+        rib = (np.arange(w) % 16) / 16  # 0.25 m ribs, whole ones per tile
+        prof = smoothstep(0.0, 0.2, rib) * smoothstep(0.65, 0.45, rib)
+        img *= (0.90 + 0.12 * prof)[None, :, None]
+        ht = 0.1 * ht + prof[None, :]
+        img[:, ::int(w / 6)] *= 0.93  # joints of the sheets
+        if doors:
+            _rect(img, ht, ppm, 1.0, 4.6, 0.0, 4.0, (0.48, 0.50, 0.53), -0.5)
+            for z in np.arange(0.1, 4.0, 0.4):
+                _rect(img, ht, ppm, 1.0, 4.6, z, z + 0.05, (0.40, 0.42, 0.45), -0.7)
+            _rect(img, ht, ppm, 5.0, 5.7, 0.0, 2.1, (0.36, 0.38, 0.41), -0.3)
+        else:
+            _rect(img, ht, ppm, 0.0, FAR_HALL_TILE_M, 5.0, 5.9, (0.80, 0.81, 0.81), 0.2)
+            for k in range(4):
+                x0 = FAR_HALL_TILE_M * k / 4 + 0.05
+                _rect(img, ht, ppm, x0, x0 + FAR_HALL_TILE_M / 4 - 0.1, 5.07, 5.83, (0.24, 0.29, 0.34), -0.5)
+            _rect(img, ht, ppm, 0.0, FAR_HALL_TILE_M, 0.0, 0.45, (0.50, 0.50, 0.49), 0.6)
+        _rect(img, ht, ppm, 0.0, FAR_HALL_TILE_M, 6.8, 7.0, (0.30, 0.32, 0.34), 0.8)
+        rows.append((img, ht))
+    return np.clip(np.concatenate([r[0] for r in rows]), 0, 1), np.concatenate([r[1] for r in rows])
 
 
 def roof(size=512, seed=240):
@@ -660,10 +1001,10 @@ def lamp_atlas(w=64, h=64):
 
 
 def railing(w=256, h=16):
-    """Steel railing tube, red and white stripes (one of each per trackgen RAIL_STRIPE_M along u)."""
+    """Steel railing tube, red and yellow stripes (one of each per trackgen RAIL_STRIPE_M along u; author's photo)."""
     img = np.empty((h, w, 3))
-    img[:, :w // 2] = (0.75, 0.08, 0.06)
-    img[:, w // 2:] = (0.92, 0.92, 0.90)
+    img[:, :w // 2] = (0.72, 0.08, 0.07)
+    img[:, w // 2:] = (0.90, 0.62, 0.12)
     shade = 0.75 + 0.25 * np.sin(np.linspace(0, np.pi, h))[:, None, None]  # round tube
     return np.clip(img * shade, 0, 1), np.zeros((h, w))
 
@@ -677,6 +1018,32 @@ def grade_photo(rgb, sat=PHOTO_SATURATION, gain=PHOTO_GAIN):
     Saturation up around the luminance, a little darker; greys (asphalt) keep their tone."""
     lum = (rgb * np.array([0.2126, 0.7152, 0.0722])).sum(-1, keepdims=True)
     return np.clip((lum + (rgb - lum) * sat) * gain, 0, 1)
+
+
+def heal_verge(rgb, hard, px_per_m, near_m=0.4, far_m=0.8, seed=95):
+    """The photo's own white edge lines, asphalt and kerb paint out of the grass beside the track: within near_m of
+    the modelled surfaces (hard: their mask on the photo) the ground is filled in from beyond far_m, fading into the
+    untouched photo between the two. The photo's line doesn't lie exactly under the modelled one and its pixels blur,
+    so it showed as a pale ragged strip along the asphalt."""
+    grow = lambda m, d: _box_blur(m.astype(float), max(1, round(d * px_per_m))) > 1e-6
+    near, far = grow(hard, near_m), grow(hard, far_m)
+    w = (~far).astype(float)
+    fill = rgb * w[..., None]
+    for r in (0.3, 0.6, 1.2, 2.5, 5.0):  # outward ring by ring, as in tree_bake._finish
+        gap = far & (w == 0)
+        if not gap.any():
+            break
+        px = max(1, round(r * px_per_m))
+        den = _box_blur(w, px)
+        ok = gap & (den > 1e-3)
+        for k in range(3):
+            fill[..., k][ok] = _box_blur(fill[..., k], px)[ok] / den[ok]
+        w = np.where(ok, 1.0, w)
+    fade = np.clip(_box_blur(near.astype(float), max(1, round((far_m - near_m) / 2 * px_per_m))) * 2, 0, 1) * (w > 0)
+    grain = 1 + 0.05 * noise((1024, 1024), 1.5, seed) + 0.05 * noise((1024, 1024), 8, seed + 1)
+    reps = [-(-n // 1024) for n in rgb.shape[:2]]
+    fill *= np.tile(grain, reps)[:rgb.shape[0], :rgb.shape[1], None]
+    return np.clip(mix(rgb, fill, fade), 0, 1)
 
 
 def write_png(path, rgba):
@@ -697,24 +1064,30 @@ SURFACES = {"road": (asphalt, 6.0), "concrete": (concrete, 4.0), "kerb": (kerb_s
             "kerb_apron": (kerb_apron, 4.0), "kerb_concrete": (kerb_concrete, 4.0), "paint_white": (paint_white, 2.0),
             # the pour along the edge before the finish line: red with the white border, no blue (5 cm photo)
             "kerb_apron_red": (lambda: kerb_apron(red_end=0.86, blue_end=0.86, seed=45), 4.0),
-            "paint_mint": (lambda: paint_white(seed=65, colour=(0.66, 0.78, 0.72)), 2.0),  # grid boxes (photo)
+            "paint_mint": (lambda: paint_white(seed=65, colour=(0.28, 0.55, 0.45)), 2.0),  # grid boxes: green on the
+            # photos from the ground (kartodrom-gostyn.pl, September 2026), the April orthophoto washes them out to mint
             "chequer": (chequer, 2.0),
-            "tyre_red": (lambda: tyre((0.62, 0.08, 0.06), seed=70), 3.0),
-            "tyre_yellow": (lambda: tyre((0.88, 0.70, 0.12), seed=80), 3.0),
-            "tyre_black": (lambda: tyre((0.09, 0.09, 0.09), seed=90), 3.0),  # unpainted rows (embankment)
+            "tyre_red": (lambda: tyre((0.62, 0.08, 0.06), seed=70), 2.0),
+            "tyre_yellow": (lambda: tyre((0.88, 0.70, 0.12), seed=80), 2.0),
+            "tyre_black": (lambda: tyre(RUBBER, painted=False, seed=90), 2.0),  # unpainted rows (embankment)
             "bench": (bench_atlas, 2.0),
             "paint_blue": (lambda: paint_white(seed=66, colour=(0.45, 0.62, 0.82)), 2.0),  # paddock pit strip
             "paint_yellow": (lambda: paint_white(seed=67, colour=(0.86, 0.74, 0.24)), 2.0),  # pit entry / exit lines
             "club": (club_facade, 2.0), "annex": (annex_facade, 2.0), "annex_sign": (annex_sign, 2.0),
-            "roof_red": (red_roof, 2.0), "awning": (lambda: red_roof(seed=246, colour=(0.33, 0.20, 0.13)), 2.0),
-            "booth": (booth_facade, 2.0), "booth_sign": (booth_sign, 2.0),
-            "shed": (shed_facade, 2.0), "roof": (roof, 2.0), "timing_board": (timing_board, 0.5),
+            "roof_red": (red_roof, 2.0), "awning": (pantile, 3.0),
+            "booth": (booth_facade, 2.0), "booth_sign": (booth_sign, 2.0), "booth_side": (booth_side, 2.0),
+            "garage": (garage_facade, 1.0), "garage_sign": (garage_sign, 2.0), "cone": (cone, 0.5),
+            "church_tower": (church_tower, 1.0), "church_wall": (church_wall, 1.0), "silo": (silo_wall, 1.0),
+            "church_roof": (lambda: red_roof(seed=292, colour=(0.52, 0.20, 0.12)), 1.0), "monument": (monument, 0.5),
+            "shed": (shed_facade, 2.0), "far_hall": (hall_facade, 1.5), "roof": (roof, 2.0), "timing_board": (timing_board, 0.5),
             "lamp": (lamp_atlas, 0.5), "railing": (railing, 0.5), "banner": (banner, 0.5),
             "tent": (lambda: paint_white(seed=68, colour=(0.95, 0.95, 0.94)), 0.5),  # canopy canvas
-            **{f"far_wall_{k}": ((lambda k=k: house_facade(c, 300 + k)), 2.0) for k, c in enumerate(FAR_WALL_PLASTERS)}}
+            **{f"far_wall_{k}": ((lambda k=k, c=c: house_facade(c, 300 + k)), 1.0) for k, c in enumerate(FAR_WALL_PLASTERS)}}
 # tile seams that must be invisible (0 = along v, 1 = along u): facades repeat along the walls only, the sign and
 # the screen are mapped once, the kerb stripes' hard edges repeat every stripe
-SEAM_AXES = {"kerb": (1,), "club": (1,), "annex": (1,), "booth": (1,), "shed": (1,), "annex_sign": (),
-             "booth_sign": (),
+SEAM_AXES = {"kerb": (1,), "club": (1,), "annex": (1,), "shed": (1,), "far_hall": (1,), "annex_sign": (),
+             **{f"tyre_{c}": (1,) for c in ("red", "yellow", "black")},  # round the tyre; v is rows (trackgen.TYRE_V)
+             "booth": (), "booth_sign": (), "booth_side": (), "garage": (1,), "garage_sign": (), "cone": (),
+             "church_tower": (), "church_wall": (1,), "monument": (), "awning": (1,),
              "timing_board": (),
              "lamp": (), "railing": (), "banner": ()}  # flat colours, no relief

@@ -26,6 +26,7 @@ siatki, Blender uruchamiany z wiersza poleceń robi tekstury, materiały i FBX, 
 git clone https://github.com/Emenowicz/ac-gostyn.git
 cd ac-gostyn
 python3 build.py fetch-ortho     # jednorazowo: ortofotomapy (~80 MB, ok. 2,5 min) do tekstury terenu
+python3 build.py fetch-trees     # jednorazowo: modele drzew CC0 z Poly Haven (~420 MB) do tekstury drzew
 python3 build.py all             # walidacja + FBX + KN5 + pliki moda -> build/
 py build.py install              # (Windows) kopiuje tor do gry
 ```
@@ -56,7 +57,8 @@ python3 build.py validate        # tylko geometria + walidacja + podglądy
 python3 build.py all             # walidacja + FBX (Blender w tle) + KN5 + pliki moda
 py build.py install              # kopiuje folder toru do gry (gra musi być zamknięta)
 ```
-Bez `fetch-ortho` tor też się zbuduje, ale teren dostanie jednolity kolor zamiast zdjęcia.
+Bez `fetch-ortho` tor też się zbuduje, ale teren dostanie jednolity kolor zamiast zdjęcia. Bez `fetch-trees` drzewa
+dostaną proste, proceduralne sprite'y (`textures.tree_atlas`) zamiast wyrenderowanych z modeli.
 
 Wynik w `build/`:
 ```
@@ -112,7 +114,7 @@ Do obejrzenia modelu albo gdyby gra nie przyjęła KN5 z `kn5.py`:
    | `kerb_concrete` | `ksPerPixelNM` | `kerb_concrete`, `kerb_concrete_nm` | szare betonowe wylewki (`2APRON`) |
    | `kerb_apron_red` | `ksPerPixelNM` | `kerb_apron_red`, `kerb_apron_red_nm` | czerwona wylewka bez niebieskiego przed metą (`3APRON`) |
    | `concrete` | `ksPerPixelNM` | `concrete`, `concrete_nm` | schody z padoku i przy wieży sędziowskiej |
-   | `tyre_red`, `tyre_yellow` | `ksPerPixelNM` | `tyre_red`, `tyre_red_nm` itd. | opony band (`TYRES_RED*/YELLOW*`, bez fizyki) |
+   | `tyre_red`, `tyre_yellow`, `tyre_black` | `ksPerPixelNM` | `tyre_red`, `tyre_red_nm` itd. | opony band (`TYRES_*`, bez fizyki); tekstura w pasach `trackgen.TYRE_V`: bok dolnej opony (błoto, smugi gumy), boki pozostałych, górny bok z napisami, wnętrze otworu, jego dno |
    | `paint_white` | `ksPerPixelNM` | `paint_white`, `paint_white_nm` | linie krawędzi i korytarzy (`LINES_WHITE`, `LINES_LANES`) |
    | `paint_mint` | `ksPerPixelNM` | `paint_mint`, `paint_mint_nm` | pola startowe (`LINES_GRID`) |
    | `chequer` | `ksPerPixelNM` | `chequer`, `chequer_nm` | linia startu i mety (`LINES_START`) |
@@ -127,7 +129,10 @@ Do obejrzenia modelu albo gdyby gra nie przyjęła KN5 z `kn5.py`:
    kafli detalu (mniej widać powtórzenia); `ksSpecular` ten shader pomija, połysk daje tylko fresnel.
    Oświetlenie (`ksAmbient` / `ksDiffuse` 0,4 / 0,4 dla asfaltu i trawy, 0,35 / 0,35 dla reszty) i wypadkowa
    jasność powierzchni (diffuse × detal × `magicMult`: trawa ok. 0,3, asfalt ok. 0,31) są jak na torach Kunos
-   (Magione, Drift); domyślne ksEditora (0 / 0,8) dają czarny cień i prześwietlone słońce.
+   (Magione, Drift); domyślne ksEditora (0 / 0,8) dają czarny cień i prześwietlone słońce. Jasne tekstury (białe
+   i kolorowe malowanie, namioty, żółte budynki, domy w tle, beton, siatka, żółte opony) mają niższe oświetlenie
+   (`blender_build.LIGHT_LEVEL`, 0,2–0,3), tak żeby tekstura × (`ksAmbient` + `ksDiffuse`) była jak na podobnych
+   materiałach Magione (linia startu 0,48, budynki 0,25–0,37, otoczenie 0,21) – przy 0,35 raziły w grze.
 
    **Ortofotomapy z detalem.** Z bliska piksel 5 cm jest rozmyty, więc na zdjęcie nakłada się powtarzalny detal:
    trawa (`grass_detail`, kafel 1,5 m) albo goła ziemia – wytarte pobocza, piach, żwir (`soil_detail`, kafel 2 m).
@@ -223,18 +228,33 @@ potem przerywana; `"arrows"`: malowane strzałki (`at`, `dir`, `length`) – `LI
 namioty sędziowskie (`at`, `size`, `turn`; przy linii startu i po drugiej stronie toru, przy oponach, gdzie kolorowe przechodzą w czarne) z kolizją.
 `"banners"`: banery 3 × 0,9 m z oficjalnym logo toru (`data/logo_kartodrom.png` ze strony kartodrom-gostyn.pl,
 przycięte do owalu) na wskazanym ogrodzeniu (`fence`, `at_m` metrów wzdłuż niego), zwrócone do toru.
-`"paint"`: malunki na padoku – `kind: "grid"` (czworokąt pocięty na pasy: dwa rzędy po 10 pól, co drugie miętowe,
+`"paint"`: malunki na padoku – `kind: "grid"` (czworokąt pocięty na pasy: dwa rzędy po 10 pól, co drugie zielone,
 między nimi niebieski pas alei, białe obrysy) i `kind: "line"`; leżą 1 cm nad płytą (`LINES_*_PAINT`).
-`"buildings"`: obrys (z dachu na ortofotomapie), wysokość, elewacja (`club` – gładki biały główny budynek z wąskimi
-oknami u góry; `annex` – parterowa dobudówka przed nim: czarny pas pod dachem, różowy cokół; `booth` – szare panele
-z pasem okien; `shed` – ciemna blacha z bramą roletową), `roof` – materiał dachu (np. `roof_red`), `sign_edge` –
-ściana z szyldem (u dobudówki od strony padoku: „Kartodrom Gostyń”, zielone schodkowe kwadraty, rolety, plakaty,
-drzwi – wg zdjęcia z padoku; krawędź k łączy punkty k i k+1); płaski dach, kolizja w `1WALL` (`BLDG_*`). `"boards"`: tablica
-wyników na dwóch słupach za ostatnimi oponami po lewej na prostej startowej. `"lamps"`: `[x, y, wysokość]` – latarnie (klosze widać na
-ortofotomapie). `"stairs"`: schody z padoku na nasyp trybun z czerwono-białą barierką po obu stronach.
-`"trees"`: `[x, y, promień korony, wysokość]` – drzewa 3D (`TREES`, bez fizyki): po trzy skrzyżowane pionowe płaszczyzny
-z teksturą z przezroczystością (`ksPerPixelAT`, atlas czterech wariantów z `textures.tree_atlas`), oświetlone jak
-grunt. Korony z liśćmi wykryte na zdjęciu po kolorze i fakturze, drzewa bez liści na zdjęciu z kwietnia (szpaler przy
+`"buildings"`: obrys (z dachu na ortofotomapie), wysokość, elewacja, `roof` – materiał dachu (np. `roof_red`),
+`sign_edge` – ściana z własną teksturą `<elewacja>_sign` rozciągniętą raz na całą ścianę (krawędź k łączy punkty k i k+1),
+`signs` – `{krawędź: materiał}` dla kolejnych takich ścian; kolizja w `1WALL` (`BLDG_*`). Elewacje: `club` – biały główny
+budynek z wąskimi oknami u góry; `annex` – dobudówka przed nim (4,7 m wg modelu powierzchni): front narysowany
+z prostopadłego zdjęcia autora projektu (szyld „Kartodrom Gostyń”, okna, czerwone pola, baner GOKARTY bez logo
+sponsorów), drzwi na północ od banera umowne; `booth` – wieża sędziowska 4,2 × 4,2 m, 5,8 m nad progiem drzwi, front ze zdjęcia
+autora; `garage` – grafitowy garaż z dwiema bramami od wschodu; `shed` – blacha z bramą roletową. Dodatkowe klucze
+wieży: `base_at` – punkt, od którego liczy się wysokość (próg drzwi u stóp skarpy), `roof_drop` – spadek dachu do tyłu,
+`overhang` – cofnięty parter (`height`, `inset`), `awning` – okap (tu: czarna blachodachówka nad oknami),
+`floodlights` – lampy LED na dachu. `"boards"`: tablica wyników na dwóch słupach za ostatnimi oponami po lewej na
+prostej startowej. `"lamps"`: `[x, y, wysokość]` – latarnie (klosze widać na ortofotomapie). `"stairs"`: schody
+z czerwono-żółtą barierką po obu stronach (padok–trybuny, po obu bokach wieży); `"open": true` – stalowe, ażurowe (do
+drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` bez kolizji. `"road_text"`: napis
+„KARTODROM GOSTYŃ” na lewym pasie za linią startu (`LINES_TEXT`, materiał `road_text`); na zdjęciu lotniczym z kwietnia
+2026 jeszcze go nie ma, położenie (ok. ±1 m) ze zdjęcia z września 2026.
+`"landmarks"`: to, co widać na horyzoncie (`FAR_MARK_*`): wieża i nawa kościoła św. Małgorzaty (`tower`, `gable`; obrys z OSM,
+wysokości 41 / 24 m z modelu powierzchni), schody (`steps`) i pomnik z krzyżem (`monument`) na górce za padokiem,
+kopuła silosu 700 m na północ (`silo`). `fetch-buildings` pomija budynek, na którym stoi taki obiekt.
+`"trees"`: `[x, y, promień korony, wysokość]` – drzewa 3D (`TREES`, bez fizyki): po cztery skrzyżowane pionowe
+płaszczyzny z teksturą z przezroczystością (`ksPerPixelAT`), oświetlone jak grunt. Atlas `tree.png`: cztery rodzaje
+obok siebie (trzy liściaste, wybierane po położeniu, i iglak – piąta liczba `3`), każdy w dwóch widokach (drugi obrócony
+o 90°), sąsiednie płaszczyzny pokazują różne widoki. Renderuje go `tree_bake.py` w Blenderze (Cycles) z modeli CC0 Poly
+Haven pobranych przez `fetch-trees` (`build.py: TREE_MODELS`); korony liściastych zagęszczone kopiami liści, bo modele
+są śródziemnomorskie i rzadkie. Render trwa ok. minuty, wynik leży w `build/cache/tree_atlas.png` i jest liczony od
+nowa dopiero po zmianie `tree_bake.py` lub modeli. Korony z liśćmi wykryte na zdjęciu po kolorze i fakturze, drzewa bez liści na zdjęciu z kwietnia (szpaler przy
 drodze na wschodzie, skarpa na południu) i iglaki przy zachodnim parkingu rozstawione ręcznie – do poprawiania w pliku.
 Płyta z `extra_asphalt` może być dowolnym wielokątem bez samoprzecięć; z `"surface": "pit"` trafia do `1PIT` (aleja
 serwisowa w AC, `IS_PITLANE`: padok z wjazdem od zachodu i wyjazdem na wschodzie). `"pits"`: `{"paint": <siatka z "paint">,
@@ -246,11 +266,26 @@ skarpie nad nawrotem (słupki widać na zdjęciu 5 cm), na zachodzie grzbietem s
 pierwszym zakręcie prostopadle od drogi, od słupka bramy, narożnik za trybunami i padok, ogrodzony ze wszystkich
 stron (od minitoru i od wschodu słupki widać na zdjęciu 5 cm, od zachodu i południa wzdłuż band), z przerwą na wjazd
 (południowy zachód) i wyjazd (południowy wschód). `"tyre_groups"`: luźne opony, jeden słupek na punkt (`tyres` – kolor,
-`height`) z kolizją; `minitrack` to czarne opony minitoru dla gokartów na północ od padoku, wykryte pojedynczo na
+`height`) z kolizją (pojedyncza leżąca opona, poniżej 0,3 m, bez); `minitrack` to czarne opony minitoru dla gokartów na północ od padoku, wykryte pojedynczo na
 zdjęciu 5 cm (czerwone gumowe pasy minitoru zostają na zdjęciu terenu). Pola startowe `AC_START_*` stoją na punktach z `grid`
 (kolejno od linii mety); gdy `grid_slots` w `track.json` jest większe, kolejne pola przedłużają obie kolumny o zmierzony
 rozstaw rzędów. Bandy rysowane są jako słupki opon (`TYRES_*`, co 0,6 m, opony po ok. 0,2 m), a zderzenia liczy
-niewidoczna bryła `1WALL`.
+niewidoczna bryła `1WALL`. Każda opona to osobny pierścień o profilu leżącej opony samochodowej (`TYRE_SIDE`: bieżnik
+wypukły między barkami, rowek tam, gdzie stykają się boki dwóch opon), 12 segmentów, gładko cieniowany; na górze bok
+opony do stopki, otwór (`TYRE_BEAD`) i jego ciemne dno 8 cm niżej. Każda opona jest obrócona o inny kawałek tekstury,
+żeby sąsiednie się nie powtarzały.
+
+`"cameras"`: kamery TV do powtórek (`data/cameras.ini`), po kolei wzdłuż okrążenia: `at` – miejsce, `height` – wysokość
+nad gruntem, `from_m` – od ilu metrów za linią startu (wzdłuż linii AI) kamera przejmuje karta; oddaje go następnej,
+a pierwsza musi mieć 0. Kamera sama śledzi karta, zoom wynika z odległości (`build.py: CAMERA_FRAME_M`: wysokość kadru
+przy karcie 6 m z bliska, 8 m z daleka). Miejsca wybrane na trawie tak, żeby opony, drzewa, budynki ani siatka nie
+zasłaniały żadnego punktu linii AI. Bez `data/ai_line.csv` kamer nie ma.
+Mapa toru do gry (`map.png` + `data/map.ini`, `build.py: write_map`) powstaje z osi toru: 0,5 m na piksel.
+
+Plik `extension/ext_config.ini` w folderze toru (`build.py: EXT_CONFIG`) czyta tylko Custom Shaders Patch: GrassFX
+sadzi trójwymiarową trawę na zdjęciu terenu (`ortho_near`, `ortho`), domyślną maską CSP tylko tam, gdzie zdjęcie jest
+zielone, i nie pod asfaltem, tarkami, wylewkami, malowaniem i oponami; trawa krótka i przystrzyżona jak w configu CSP dla
+magione. Klucze: [dokumentacja Grass FX](https://cup.acstuff.club/docs/csp/tracks/grass-fx).
 
 Ponowne pobranie danych źródłowych (zwykle niepotrzebne, wynik jest w repo):
 ```
@@ -268,6 +303,8 @@ python3 build.py ai-line REPLAY.acreplay  # linia AI z najszybszego okrążenia 
                                           # (+ data/ai_pit_lane.csv); `mod` zapisuje ai/fast_lane.ai i ai/pit_lane.ai
 python3 build.py fetch-surroundings       # otoczenie: NMT + NMPT GUGiK 2 m (WCS) i szerokie zdjęcie ortho_far
                                           # -> data/surroundings.json (grunt, drzewa, budynki; ok. 2 min)
+python3 build.py fetch-buildings          # same budynki otoczenia: obrysy z OSM, wysokości i dachy z NMPT (krok
+                                          # wykonywany też na końcu fetch-surroundings)
 ```
 **Linia AI** (`data/ai_line.csv`): najszybsze pełne okrążenie z powtórki AC (`ai_line.py` czyta pozycje gokarta
 z pliku `.acreplay`, okrążenie bez resetu do boksów), co 1 m od linii mety; `data/ai_pit_lane.csv` to linia alei
@@ -275,12 +312,22 @@ serwisowej: pas zjazdu, zachodnia aleja padoku, przejazd między boksami i wyjaz
 powtórce. Bez nich AC nie zna pozycji na okrążeniu ani boksów (pierwsze „okrążenie” z boksu liczyło się jako
 najlepsze). Obecna linia: okrążenie 48,465 s z 5.11.2026.
 
+**Trawa przy krawędzi** (`textures.heal_verge`): z ostrego zdjęcia terenu znikają białe linie, asfalt i farba tarek w pasie
+0,4 m od modelowanych nawierzchni (przejście do 0,8 m), wypełnione kolorem gruntu z dalej – inaczej obok namalowanej linii
+widać było drugą, rozmytą. **Ogrodzenia** (`fence`, `fence_wire`) mają `ksPerPixel` z mieszaniem przezroczystości
+(`persistence.BLENDED`, jak `transp_AB` na magione), bez cienia siatki; wzór to panele zgrzewane ze zdjęć toru.
+
+**Budynki otoczenia** (`buildings` w `data/surroundings.json`): obrysy z OpenStreetMap, wysokość to mediana NMPT nad
+gruntem, a kształt dachu (`roof`: `gable` dwuspadowy, `hip` czterospadowy, `lean` jednospadowy, z wysokością okapu i
+kalenicy) jest dopasowany do NMPT 2 m; budynki o obrysie innym niż prostokąt mają dach płaski. `"src": "dsm"` – budynek
+wykryty w samym NMPT, którego nie ma w OSM (np. hala za południowo-zachodnim łukiem). Dach ma kolor ze zdjęcia, ściany
+jeden z sześciu tynków (dobrany z numeru budynku, nie z pomiaru) i całe osie okien oraz piętra
+(`textures.house_facade`); hale (ponad 300 m², poniżej 9 m) mają ściany z blachy trapezowej (`FAR_HALLS`, `textures.hall_facade`, wygląd umowny), bramy po stronie dalszej od toru. Drzewa wypadające w obrysie budynku są usuwane: to spadziste dachy wzięte za korony.
+
 **Otoczenie** (`data/surroundings.json`) wypełnia horyzont: tor leży na skraju Gostynia, na zachodzie i północy miasto, na
 wschodzie i południu pola. Z różnicy NMPT − NMT (wysokość nad gruntem) komórka ponad 2,5 m jest dachem, gdy powierzchnia
 wokół niej jest płaska (dopasowana płaszczyzna, błąd ≤ 0,6 m), a zdjęcie nie jest tam zielone, inaczej koroną drzewa.
-Budynki to bryły o zarysie z dachu (uproszczonym do ~1 m), wysokości mediany i tynkowanych ścianach z oknami
-(`far_wall_0..3`, `textures.house_facade`), dach to zdjęcie; w obrębie terenu tylko te z dala od toru i od budynków z
-`features.json`. Drzewa tylko poza terenem (w nim są w `features.json`); dalej niż 300 m od toru po dwie płaszczyzny.
+Budynki (patrz wyżej) w obrębie terenu są tylko te z dala od toru i od budynków z `features.json`. Drzewa tylko poza terenem (w nim są w `features.json`); dalej niż 300 m od toru po dwie płaszczyzny.
 Grunt otoczenia (`FAR_GROUND`, zdjęcie `ortho_far` ok. 2,8 px/m) styka się z terenem na jego krawędzi, a granica terenu
 (`2WALL`) jest niewidoczna.
 `fit` i `import-osm` nadpisują `data/centerline.csv` – najpierw zacommituj zmiany.
@@ -308,18 +355,19 @@ data/*.csv, *.json ──> trackgen.py ──> build/mesh.json ──> blender_b
 - `persistence.py` – definicje shaderów AC i plik `.fbx.ini` dla ksEditora (Load Persistence).
 - `textures.py` – proceduralne, bezszwowe tekstury i mapy normalnych (asfalt, beton, tarki, opony, malowanie);
   numpy z Blendera, więc dalej bez `pip install`.
+- `tree_bake.py` – uruchamiany w Blenderze przez `blender_build.py`: render modeli drzew (Poly Haven) do atlasu
+  `tree.png`, z pamięcią podręczną w `build/cache/`.
 
 Obiekty w AC (pierwsza cyfra + nazwa nawierzchni = fizyka): `1ROAD`, `2ROAD` (płyty), `1PIT` (padok, aleja serwisowa),
 `1APRON`, `2APRON` i `3APRON` (wylewki: czerwono-niebieskie, szare, czerwone), `1KERB` (tarki w paski), `1GRASS`, `2GRASS`, `3GRASS` (teren), `1WALL`
 (kolizja band, ogrodzeń i budynków, niewidoczna), `2WALL` (niewidoczna granica terenu). Bez fizyki: `TYRES_RED`,
 `TYRES_YELLOW`, `TYRES_BLACK` (opony; przy ponad 60 000 wierzchołków dzielone na `_2`, `_3`…), `LINES_*` (malowanie),
-`TREES`, `STANDS`, `FENCE*`, `BLDG_*`, `BOARD*`, `LAMPS`, otoczenie `FAR_GROUND`, `FAR_WALLS_0..3`, `FAR_ROOFS`,
+`TREES`, `STANDS`, `FENCE*`, `BLDG_*`, `BOARD*`, `LAMPS`, otoczenie `FAR_GROUND`, `FAR_WALLS_0..5`, `FAR_ROOFS`,
 `FAR_TREES*`. Punkty: `AC_START_0..9`, `AC_PIT_0..19`, `AC_TIME_0_L/R`, `AC_HOTLAP_START_0`.
 
 ## 8. Do zrobienia
 
 - strojenie fizyki po kolejnych przejazdach (cel: 50–52 s);
-- mapa toru do gry (`map.png` + `data/map.ini`), kamery do powtórek;
 - pachołki przy wierzchołkach;
 - przestrojenie `fit.classify()` do zdjęcia z 2026 r. (patrz uwaga w rozdziale 6).
 
@@ -328,7 +376,7 @@ Obiekty w AC (pierwsza cyfra + nazwa nawierzchni = fizyka): `1ROAD`, `2ROAD` (p�
 | Dane | Źródło |
 |---|---|
 | ortofotomapa, numeryczny model terenu | © GUGiK, [Geoportal.gov.pl](https://www.geoportal.gov.pl/) |
-| oś początkowa toru | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, licencja ODbL |
+| oś początkowa toru, obrysy budynków otoczenia | © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, licencja ODbL |
 | długość, szerokość, liczba zakrętów, rekord | [kartodrom-gostyn.pl](https://kartodrom-gostyn.pl/tor/) |
 | logo na banerach | © Kartodrom Gostyń, [kartodrom-gostyn.pl](https://kartodrom-gostyn.pl/) |
 | kolory tarek i band | zdjęcia toru i nagrania z [kanału YouTube toru](https://www.youtube.com/@kartodromgostyn) |

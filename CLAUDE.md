@@ -25,10 +25,11 @@ and the load log of test drives are in the user's `OneDrive\Documents\Assetto Co
 
 There is no test runner or linter; `test_trackgen.py` is a script, so run it whole. Blender is found via `$BLENDER`,
 then `blender` on PATH, then the macOS bundle. `build.py fetch-ortho` (one-off, ~80 MB into `build/cache/`) gives
-the terrain its photo texture; without it the build still works with flat colours. The game must be closed before
-`install`.
+the terrain its photo texture; without it the build still works with flat colours. `build.py fetch-trees` (one-off,
+~420 MB of CC0 Poly Haven models into `build/cache/polyhaven/`) lets the build render the tree sprites from real
+models; without it they stay procedural. The game must be closed before `install`.
 
-Data-fetching commands (`import-osm`, `fit`, `fetch-elevation`, `fit-kerbs`, `fetch-surroundings`) rewrite files in
+Data-fetching commands (`import-osm`, `fit`, `fetch-elevation`, `fit-kerbs`, `fetch-surroundings`, `fetch-buildings`) rewrite files in
 `data/`; their downloads (orthophotos, the 2 m DTM / DSM grids) are cached in `build/cache/`. **Do not run
 `fit --force` or `fit-kerbs`**: `fit.classify()` is tuned to an older GUGiK photo and on the current one widens
 the track ~0.9 m and overwrites hand-set kerb widths. The painted white edge lines are the reference for the
@@ -58,11 +59,20 @@ data/*.csv, *.json -> trackgen.py -> build/mesh.json -> blender_build.py (in Ble
 - `persistence.py`: shader definitions and the ksEditor "Load Persistence" `.fbx.ini` (only for manual inspection in
   ksEditor now).
 - `textures.py`: procedural, seamless textures + normal maps (numpy, fixed seeds, deterministic). Texel sizes are
-  tied to the UV scales in `trackgen` (`UV_M` = 4 m, `ROAD_UV_M` = 8 m).
+  tied to the UV scales in `trackgen` (`UV_M` = 4 m, `ROAD_UV_M` = 8 m); atlas layouts too (`TYRE_V`, `TREE_VIEWS`).
+- `tree_bake.py`: runs inside Blender (from `blender_build.py`): renders the downloaded tree models with Cycles into
+  the tree atlas, cached as `build/cache/tree_atlas.png` (keyed on the file and the models). `mesh.json` carries the
+  model paths (`tree_models`) and `cache`.
+- `map.png` + `data/map.ini` (`build.write_map`) and the replay cameras `data/cameras.ini` (`build.write_cameras`, from
+  `cameras` in `features.json`; lap positions run along `data/ai_line.csv`) are written by `build.py mod`, no Blender.
+- `extension/ext_config.ini` in the mod folder (`build.py: EXT_CONFIG`) is CSP-only config: GrassFX on the photo
+  terrain.
 - `fit.py`: BMP orthophoto reader and the colour classifier / edge fitting used by `fit` and `fit-kerbs`.
 - Surroundings: `build.py fetch-surroundings` turns GUGiK DSM − DTM into `data/surroundings.json` (coarse ground,
   trees, building footprints); `trackgen._surroundings` builds the `FAR_*` objects from it beyond the terrain extent
-  (the terrain = the `ortho` photo's extent), joined to the terrain on its edge.
+  (the terrain = the `ortho` photo's extent), joined to the terrain on its edge. Its buildings come from
+  `build.fetch_buildings` (OSM outlines, roof shapes fitted to the surface model; also `build.py fetch-buildings`).
+  The church, hill monument and silo dome are `landmarks` in `features.json` (`trackgen._landmarks`, `FAR_MARK_*`).
 
 Constants are shared across files: `kn5.py` imports `trackgen.SMOOTH_MATERIALS` (smooth vs flat shading also
 decides the KN5 vertex count, see `trackgen.ac_vertex_count`); `textures.py` texel sizes must match trackgen's UVs;
@@ -80,6 +90,8 @@ material names in trackgen must exist in `blender_build.py` / `persistence.py`.
   asphalt bumps) made AC lose the asphalt for metres on the straights: the kart sank onto the terrain 5 cm below it
   (`GRASS`, with its sine bumps) and was thrown into the air. Check a replay with the kart's height above `1ROAD`
   (constant ~0.32 m on a good mesh) after any change to the road mesh.
+  **Under test, not driven yet:** the code now builds a dense grid again, split into 8 smaller objects (`ROAD_NAMES`).
+  If a replay shows the kart sinking or jumping, go back to one quad across; if not, rewrite this item.
 - Empties: `AC_START_n`, `AC_PIT_n`, `AC_TIME_0_L/R`, `AC_HOTLAP_START_0`.
 - `WALL` must never be defined in `SURFACES` (`build.py`): it is AC's built-in wall surface; defined there, `1WALL` /
   `2WALL` turn into ground (karts drive through tyre walls and up low ones). Surface grip was tuned by test drives on
