@@ -29,6 +29,11 @@ def joined():
         me.transform(ob.matrix_world)
         if ob.matrix_world.determinant() < 0:
             me.flip_normals()
+        src = next((l for l in me.uv_layers if l.active_render), None)  # the image textures' layer, whatever its name
+        uv = np.zeros(len(me.loops) * 2, np.float32)
+        if src:
+            src.data.foreach_get("uv", uv)
+        me.uv_layers.new(name="model").data.foreach_set("uv", uv)
         parts.append(bpy.data.objects.new("bake", me))
     assert parts, "no meshes in the model"
     for ob in list(bpy.context.scene.objects):
@@ -58,8 +63,9 @@ def bake(ob, kind, size, colorspace, samples, **kw):
     return px.reshape(size, size, 4)[..., :3]
 
 
-def main(out, size=2048):
+def main(out, size=None):
     scene = bpy.context.scene
+    size = size or int(scene.get("texture_px", 2048))  # a custom property of the .blend's scene, for big buildings
     ob = joined()
     me = ob.data
     if not me.materials:
@@ -68,7 +74,9 @@ def main(out, size=2048):
         if not m.node_tree:
             m.use_nodes = True
     layer = me.uv_layers.new(name="bake")
-    me.uv_layers.active = layer  # baked into; the models' own image textures keep the render layer
+    me.uv_layers.active = layer  # baked into; image textures read the render layer (joining and adding one reset it)
+    me.uv_layers["model"].active_render = True
+    assert [l.name for l in me.uv_layers if l.active_render] == ["model"], "image textures would be read with the wrong UVs"
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
     bpy.ops.mesh.quads_convert_to_tris()
