@@ -4,18 +4,20 @@ Pure stdlib, so it runs (and is testable) without Blender. Coordinates: x east, 
 """
 import csv
 import json
+import functools
 import math
 import os
 from collections import defaultdict
 from itertools import combinations
 
 UV_M = 4.0  # metres per texture tile
+YARD_UV_M = 64.0  # the car park's asphalt: its brightness map (blender_build.yard_macro) repeats every 64 m
 ROAD_UV_M = 8.0  # asphalt (track and plates): a bigger tile, so its repeats don't show as a grid
 # smooth shading (one normal per vertex) for the gently curved ground-like surfaces and the round tyres (each tyre and
 # the stack's top are separate ring bands, so the grooves and rims stay sharp); the rest is flat shaded, and ksEditor
 # then splits a vertex into a copy per face around it (the copies count towards the KN5 65534-vertex limit, see
 # ac_vertex_count; the tyre stacks are split into several objects)
-SMOOTH_MATERIALS = {"road", "paint_white", "paint_mint", "paint_yellow", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
+SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
                     "tyre_red", "tyre_yellow", "tyre_black"}
 GROUND_SINK_M = 0.05  # terrain sits below the drivable surfaces to avoid z-fighting
 EDGE_BLEND_M = 2.0  # beyond the asphalt edge the ground height eases from the track's into a smooth average
@@ -303,8 +305,14 @@ def _ground_fn(samples, reach, ground):
     average of the samples, which runs smoothly across a plate between two straights instead of stepping where the
     nearest sample switches from one straight to the other.
 
-    ponytail: O(samples) per call, a few s for the whole terrain; use a grid index if it grows.
+    ponytail: O(samples) per call, a few s for the whole terrain; use a grid index if it grows. The heights are kept
+    for the next build with the same track (the test builds one circle over and over).
     """
+    return _ground_heights(tuple(tuple(s[:4]) for s in samples), tuple(reach), ground)
+
+
+@functools.lru_cache(maxsize=4)
+def _ground_heights(samples, reach, ground):
     n = len(samples)
 
     def exact(x, y, k):  # track height at the projection on the centreline segment k-1..k or k..k+1
@@ -317,10 +325,13 @@ def _ground_fn(samples, reach, ground):
                 best = (d, a[2] + t * (b[2] - a[2]))
         return best[1]
 
+    @functools.lru_cache(maxsize=200000)
     def z_at(x, y):
         d2s = [(x - s[0]) ** 2 + (y - s[1]) ** 2 for s in samples]
         k = min(range(n), key=d2s.__getitem__)
         d2 = d2s[k]
+        if ground and math.sqrt(d2) - reach[k] >= 6.0:  # wholly NMT: no need for the track's heights
+            return ground(x, y) - GROUND_SINK_M
         z = exact(x, y, k)
         off_edge = math.sqrt(d2) - samples[k][3] / 2
         if off_edge > 0:
@@ -369,6 +380,39 @@ def _terrain_grid(z_at, extent, cell):
                  for f in ([v(i, j), v(i + 1, j), v(i + 1, j + 1)], [v(i, j), v(i + 1, j + 1), v(i, j + 1)])]
         return verts, faces, [(p[0] / UV_M, p[1] / UV_M) for p in verts]
     return mesh, height
+
+
+def _on_terrain(poly, terrain, uv_m):
+    """The terrain mesh cut out along a simple polygon and laid 3 cm over it (as the plates): follows the ground
+    exactly with the terrain's own few triangles, for areas too big for _plate's grid."""
+    ears = [(t, [min(p[k] for p in t) for k in (0, 1)], [max(p[k] for p in t) for k in (0, 1)]) for t in _triangulate(poly)]
+    verts, faces = [], []
+    tv, tf, _ = terrain
+    for f in tf:
+        tri = [tv[i] for i in f]
+        x0, x1, y0, y1 = min(p[0] for p in tri), max(p[0] for p in tri), min(p[1] for p in tri), max(p[1] for p in tri)
+        for ear, lo, hi in ears:
+            if x1 <= lo[0] or x0 >= hi[0] or y1 <= lo[1] or y0 >= hi[1]:
+                continue
+            piece = tri
+            for a, b in zip(ear, ear[1:] + ear[:1]):  # both convex: clip the triangle by the ear's sides in turn
+                side = [(b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) for p in piece]
+                cut = []
+                for k, p in enumerate(piece):
+                    q, dp, dq = piece[(k + 1) % len(piece)], side[k], side[(k + 1) % len(piece)]
+                    if dp >= 0:
+                        cut.append(p)
+                    if (dp > 0 > dq) or (dp < 0 < dq):
+                        cut.append(tuple(u + dp / (dp - dq) * (w - u) for u, w in zip(p, q)))
+                piece = cut
+                if not piece:
+                    break
+            for k in range(1, len(piece) - 1):
+                a, b, c = piece[0], piece[k], piece[k + 1]
+                if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) > 2e-4:
+                    faces.append([len(verts), len(verts) + 1, len(verts) + 2])
+                    verts += [(p[0], p[1], p[2] + GROUND_SINK_M - 0.02) for p in (a, b, c)]
+    return verts, faces, [(x / uv_m, y / uv_m) for x, y, _ in verts]
 
 
 def _barrier(points, z_at, height, thick):
@@ -945,13 +989,15 @@ def _paint(specs, zfn):
 
     kind "grid": a quadrilateral (corners TL, TR, BR, BL) cut into `bands` across its depth ([v0, v1, what]):
     "boxes" = `cols` boxes, every other one filled mint, "blue" = one blue strip; white outlines `line` wide round
-    every box and strip. kind "line": a white / blue polyline `width` wide. zfn(x, y) = the surface height there."""
+    every box and strip. kind "line": a white / blue polyline `width` wide, `dash` = [on, off] metres. zfn(x, y) = the
+    surface height there."""
     out = {"paint_white": [], "paint_mint": [], "paint_blue": []}
     lift_fill = lambda x, y: zfn(x, y) + PAINT_LIFT - GROUND_SINK_M + 0.02  # _plate adds GROUND_SINK_M - 0.02
     lift_line = lambda x, y: zfn(x, y) + 1.5 * PAINT_LIFT
     for s in specs:
         if s["kind"] == "line":
-            out[f"paint_{s.get('colour', 'white')}"].append(_ribbon(_densify(s["points"]), s["width"], lift_line))
+            out[f"paint_{s.get('colour', 'white')}"] += [_ribbon(piece, s["width"], lift_line) for piece in
+                                                        (_dashed(s["points"], s["dash"]) if "dash" in s else [_densify(s["points"])])]
             continue
         tl, tr, br, bl = s["corners"]
 
@@ -1314,6 +1360,34 @@ def _ribbon(points, width, zfn):
     return verts, faces, uvs
 
 
+HOSE_R = 0.05  # the hoses edging the children's track lie on the asphalt [m]
+
+
+def _hose(points, zfn, step=0.3):
+    """A hose lying on the ground along a smooth curve through the points (visual only): half a hexagonal tube."""
+    pts, n = [tuple(p) for p in points], len(points)
+    curve = []
+    for i in range(n - 1):  # Catmull-Rom
+        p0, p1, p2, p3 = pts[max(i - 1, 0)], pts[i], pts[i + 1], pts[min(i + 2, n - 1)]
+        m = max(1, math.ceil(math.dist(p1, p2) / step))
+        curve += [tuple(0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t + (3 * b - a - 3 * c + d) * t ** 3)
+                        for a, b, c, d in zip(p0, p1, p2, p3)) for t in (k / m for k in range(m))]
+    curve.append(pts[-1])
+    verts, faces, uvs, s = [], [], [], 0.0
+    for i, (x, y) in enumerate(curve):
+        a, b = curve[max(i - 1, 0)], curve[min(i + 1, len(curve) - 1)]
+        d = math.dist(a, b) or 1.0
+        nx, ny, z = -(b[1] - a[1]) / d, (b[0] - a[0]) / d, zfn(x, y)
+        s += math.dist(curve[i - 1], (x, y)) if i else 0.0
+        for k in range(5):  # right foot, over the top, left foot
+            w = math.pi * k / 4
+            verts.append((x - nx * HOSE_R * math.cos(w), y - ny * HOSE_R * math.cos(w), z + 2 * HOSE_R * math.sin(w) - 0.01))
+            uvs.append((k / 4 * 0.1, s / 2.0))
+        if i:
+            faces += [[5 * i - 5 + k, 5 * i - 4 + k, 5 * i + 1 + k, 5 * i + k][::-1] for k in range(4)]
+    return verts, faces, uvs
+
+
 def _dashed(points, dash, solid_m=0.0, step=0.25):
     """A polyline cut into pieces: solid for the first solid_m metres, then `dash` = (on, off) metres; each piece
     densified every `step` m so a ribbon on it follows the ground."""
@@ -1627,6 +1701,8 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     for mat, parts in _paint(feats.get("paint", []), plate_z).items():
         if parts:
             objects.append(_merge(f"LINES_{mat.split('_')[1].upper()}_PAINT", mat, parts))
+    if feats.get("hoses"):
+        objects.append(_merge("HOSES", "hose", [_hose(h["points"], plate_z) for h in feats["hoses"]]))
     blds = {}
     for b in feats.get("buildings", []):  # buildings: one object per material (BLDG_<material>), collision in 1WALL
         parts, outline = _building(b, ground_z)
@@ -1722,12 +1798,15 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     if plates:  # on the terrain mesh, or on z_at where that is higher (under the track asphalt they overlap)
         on_ground = lambda x, y: max(z_at(x, y), ground_z(x, y))
         kinds = [p.get("surface", "road") for p in (features or {}).get("extra_asphalt", [])]
-        road = [_plate(pl, on_ground) for pl, k in zip(plates, kinds) if k != "pit"]
+        road = [_plate(pl, on_ground) for pl, k in zip(plates, kinds) if k == "road"]
         pit = [_plate(pl, on_ground) for pl, k in zip(plates, kinds) if k == "pit"]
         if road:
             objects.append(_merge("2ROAD", "road", road))
         if pit:  # the paddock and its lanes: pit lane surface (PIT, IS_PITLANE in surfaces.ini)
             objects.append(_merge("1PIT", "road", pit))
+        yard = [_on_terrain(pl, terrain_mesh(), YARD_UV_M) for pl, k in zip(plates, kinds) if k == "yard"]
+        if yard:  # the car park: clean asphalt instead of the photo's shadows and cars; not on the track (as PIT)
+            objects.append(_merge("2PIT", "yard" if photo_near else "road", yard))
     objects.append(_merge("2GRASS", "ground", [terrain_mesh()]))
     if surroundings:  # the land round the terrain: distant ground, buildings, trees
         centre = (sum(s[0] for s in samples) / n, sum(s[1] for s in samples) / n)

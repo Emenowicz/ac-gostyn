@@ -490,3 +490,18 @@ start = blob.index(b"AC_START_0") + 10 + 4 + 1
 assert struct.unpack_from("<16f", blob, start)[8:15] == (0.0, 0.0, -1.0, 0.0, 1.0, 1.0, -2.0), "Z row = driving direction"
 
 print("ok", f"{geo['length']:.2f} m,", sum(len(o['faces']) for o in geo['objects']), "faces")
+
+# the car park: the terrain's own triangles cut along the polygon, 3 cm over it, covering exactly its area
+yard_poly = [(1.0, 1.0), (7.0, 1.0), (7.0, 7.0), (4.0, 3.0), (1.5, 6.5)]  # not convex
+yv, yf, _ = trackgen._on_terrain(yard_poly, mesh(), 64.0)
+tri_area = lambda t: ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])) / 2
+poly_area = abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(yard_poly, yard_poly[1:] + yard_poly[:1]))) / 2
+assert abs(sum(tri_area([yv[i] for i in f]) for f in yf) - poly_area) < 0.01
+assert all(abs(z - hz(x, y) - trackgen.GROUND_SINK_M + 0.02) < 1e-9 for x, y, z in yv)
+# a dashed painted line leaves gaps; a hose lies on the ground, its faces outwards (up)
+dashes = trackgen._paint([{"kind": "line", "points": [[0, 0], [9.5, 0]], "width": 0.1, "dash": [1.0, 1.0]}], lambda x, y: 0.0)
+assert len(dashes["paint_white"]) == 5, len(dashes["paint_white"])
+hv, hf, _ = trackgen._hose([[0, 0], [2, 1], [4, 0]], lambda x, y: 1.0)
+assert min(p[2] for p in hv) < 1.0 < max(p[2] for p in hv) < 1.11
+assert all(tri_area([hv[i] for i in f[:3]]) > 0 for f in hf)
+print("ok car park")

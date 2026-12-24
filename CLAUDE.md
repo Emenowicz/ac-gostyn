@@ -13,7 +13,7 @@ On Windows use `py` (or `python`) instead of `python3`. Python 3.9+, **stdlib on
 and none should be added (numpy is used only inside Blender's bundled Python, by `textures.py`).
 
 ```
-py test_trackgen.py          # the only test: plain asserts on a synthetic circular track, no Blender, a few seconds
+py test_trackgen.py          # the only test: plain asserts on a synthetic circular track, no Blender, under a minute
 py build.py validate         # geometry + validation -> build/mesh.json, build/preview.svg, build/ortho_overlay.svg
 py build.py all              # validate + Blender headless FBX + KN5 + mod folder -> build/
 py build.py install          # copy build/content/tracks/kartodrom_gostyn into the game ($AC_ROOT, else Steam default)
