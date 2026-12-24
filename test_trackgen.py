@@ -388,6 +388,11 @@ for fp, k in (([[0, 0], [0, 4], [4, 4], [4, 0]], 0), ([[0, 4], [0, 0], [4, 0], [
     v, f, uv = trackgen._place_model({"verts": [[0, 0, 0], [1, 0, 0], [0, 2, 3]], "faces": [[0, 1, 2]], "uvs": [[0, 0]] * 3},
                                      {"footprint": fp, "sign_edge": k}, lambda x, y: 7.0)
     assert [tuple(round(c, 9) for c in p) for p in v] == [(0, 2, 7), (0, 1, 7), (2, 2, 10)], v
+# a parked car: bonnet (model +y) along its heading, its right side to the right, level on level ground, on the slope's plane
+_car = {"verts": [[-1, -2, 0], [1, -2, 0], [1, 2, 0], [-1, 2, 0]], "faces": [[0, 1, 2, 3]], "uvs": [[0, 0]] * 4, "normals": [[0, 1, 0]] * 4}
+(cv, _, _, cn), cbox = trackgen._place_car(_car, {"at": [10, 20], "heading": 0}, lambda x, y: 5 + 0.1 * x)
+assert all(math.dist(p, q) < 1e-9 for p, q in zip(cv, [(8, 21, 5.8), (8, 19, 5.8), (12, 19, 6.2), (12, 21, 6.2)])), cv
+assert math.dist(cn[0], (1, 0, 0)) < 1e-9 and len(cbox) == 5 and trackgen.car_key({"model": "car_x", "paint": "#AB12cd"}) == "car_x_ab12cd"
 # the low fence before the stands clears the front row of benches
 _front_row = -min(trackgen.BENCH["rows"]) + (trackgen.BENCH["planks"] * (trackgen.BENCH["plank_w"] + trackgen.BENCH["plank_gap"])) / 2
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "features.json"), encoding="utf-8") as _f:

@@ -56,7 +56,8 @@ def mesh_buffers(o):
     """Our object -> (vertices as 11-float tuples, uint16 triangle indices), in AC's axes."""
     P = [_ac(v) for v in o["verts"]]
     UV = [(u, -v) for u, v in o["uvs"]]
-    smooth = o["material"] in SMOOTH_MATERIALS
+    own = o.get("normals")  # a car: one per vertex, as modelled (hard edges have doubled vertices)
+    smooth = o["material"] in SMOOTH_MATERIALS or bool(own)
     tris = [(f[0], f[i], f[i + 1]) for f in o["faces"] for i in range(1, len(f) - 1)]
     # per triangle: area-weighted normal (cross product) and dP/dv
     keyed, normals, bitans = [], {}, {}
@@ -81,7 +82,7 @@ def mesh_buffers(o):
     index, verts = {}, []
     for k in normals:
         vi = k if smooth else k[0]
-        n = (0.0, 1.0, 0.0) if o.get("normal_up") else _norm(normals[k])  # foliage sprites: lit like the ground
+        n = (0.0, 1.0, 0.0) if o.get("normal_up") else _norm(_ac(own[vi]) if own else normals[k])  # foliage sprites: lit like the ground
         t = _cross(bitans[k], n)
         t = _norm(_sub(t, tuple(n[i] * _dot(n, t) for i in range(3))),
                   _norm(_cross(n, (0.0, 0.0, 1.0)), (1.0, 0.0, 0.0)))

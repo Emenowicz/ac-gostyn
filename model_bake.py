@@ -1,6 +1,6 @@
 """Runs inside Blender: a hand-made model (assets/<name>.blend) -> one mesh with one baked texture, for trackgen.
 
-    blender -b assets/<name>.blend --python-exit-code 1 -P model_bake.py -- <out.json> [texture px]
+    blender -b assets/<name>.blend --python-exit-code 1 -P model_bake.py -- <out.json> [texture px] [--paint #rrggbb]
 
 Every mesh visible in renders is taken with its modifiers, joined, triangulated and unwrapped anew; its materials
 (any nodes, image textures too) are baked into <out>.png - colour x ambient occlusion - and their relief into
@@ -8,6 +8,9 @@ Every mesh visible in renders is taken with its modifiers, joined, triangulated 
 
 Model axes: metres, z up, the origin on the ground in the middle of the front wall, x to the right as seen from the
 front, y into the building (trackgen places it on the footprint's `sign_edge`). Called by build.load_models (cached).
+
+A car (scene property `smooth`): origin on the ground under its middle, y towards the bonnet; its smooth shading goes
+into "normals", and --paint recolours every RGB node named "paint" (one .blend, many colours).
 """
 import json
 import os
@@ -63,8 +66,18 @@ def bake(ob, kind, size, colorspace, samples, **kw):
     return px.reshape(size, size, 4)[..., :3]
 
 
-def main(out, size=None):
+def linear(hex_colour):
+    rgb = [int(hex_colour.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    return (*(((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92 for c in rgb), 1.0)
+
+
+def main(out, size=None, paint=None):
     scene = bpy.context.scene
+    if paint:
+        nodes = [n for m in bpy.data.materials if m.node_tree for n in m.node_tree.nodes if n.name == "paint"]
+        assert nodes, "--paint: no RGB node named paint in the model"
+        for n in nodes:
+            n.outputs[0].default_value = linear(paint)
     size = size or int(scene.get("texture_px", 2048))  # a custom property of the .blend's scene, for big buildings
     ob = joined()
     me = ob.data
@@ -104,7 +117,7 @@ def main(out, size=None):
         img.filepath_raw, img.file_format = path, "PNG"
         img.save()
     uv = me.uv_layers["bake"].data
-    index, verts, uvs, faces = {}, [], [], []
+    index, verts, uvs, faces, normals, smooth = {}, [], [], [], [], bool(scene.get("smooth"))
     me.calc_loop_triangles()
     for tri in me.loop_triangles:
         if tri.area < 1e-8:
@@ -113,17 +126,22 @@ def main(out, size=None):
         for li in tri.loops:
             vi, (u, v) = me.loops[li].vertex_index, uv[li].uv
             key = (vi, round(u, 5), round(v, 5))
+            if smooth:
+                key += tuple(round(c, 3) for c in me.corner_normals[li].vector)
             if key not in index:
                 index[key] = len(verts)
                 verts.append([round(c, 4) for c in me.vertices[vi].co])
                 uvs.append([key[1], key[2]])
+                normals.append(key[3:])
             face.append(index[key])
         faces.append(face)
     with open(out, "w") as f:
-        json.dump({"verts": verts, "faces": faces, "uvs": uvs}, f)
+        json.dump({"verts": verts, "faces": faces, "uvs": uvs, **({"normals": normals} if smooth else {})}, f)
     print(f"model -> {out}: {len(verts)} vertices, {len(faces)} triangles, {size} px")
 
 
 if __name__ == "__main__":
     args = sys.argv[sys.argv.index("--") + 1:]
-    main(os.path.abspath(args[0]), *(int(a) for a in args[1:2]))
+    colour = args.pop(args.index("--paint") + 1) if "--paint" in args else None
+    args = [a for a in args if a != "--paint"]
+    main(os.path.abspath(args[0]), *(int(a) for a in args[1:2]), paint=colour)

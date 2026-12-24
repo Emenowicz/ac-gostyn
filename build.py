@@ -1033,13 +1033,17 @@ def fit_centreline(cfg, force):
 
 
 def load_models(feats):
-    """{name: baked mesh} of the hand-made models named by the buildings' "model" (assets/<name>.blend), baked by
+    """{name: baked mesh} of the hand-made models named by the buildings' "model" (assets/<name>.blend) and by the cars
+    (trackgen.car_key: assets/<model>.blend with its paint in the car's colour), baked by
     model_bake.py in Blender into build/cache/models/ - again only when the .blend or the script has changed. Without
     Blender (or the file) the building keeps the plain walls trackgen builds from its footprint."""
     import hashlib
     out, script = {}, os.path.join(ROOT, "model_bake.py")
-    for name in sorted({b["model"] for b in (feats or {}).get("buildings", []) if b.get("model")}):
-        blend, path = os.path.join(ROOT, "assets", name + ".blend"), os.path.join(CACHE, "models", name + ".json")
+    feats = feats or {}
+    wanted = {b["model"]: (b["model"], None) for b in feats.get("buildings", []) if b.get("model")}
+    wanted.update({trackgen.car_key(c): (c["model"], c["paint"]) for c in feats.get("cars", [])})
+    for name, (source, paint) in sorted(wanted.items()):
+        blend, path = os.path.join(ROOT, "assets", source + ".blend"), os.path.join(CACHE, "models", name + ".json")
         if not os.path.exists(blend):
             sys.exit(f"features.json: model {name} - there is no {os.path.relpath(blend, ROOT)}")
         digest = hashlib.sha256()
@@ -1053,7 +1057,7 @@ def load_models(feats):
                 print(f"WARN  model {name} not baked (no Blender) - its plain version is used")
                 continue
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            subprocess.run([exe, "-b", blend, "--python-exit-code", "1", "-P", script, "--", path], check=True)
+            subprocess.run([exe, "-b", blend, "--python-exit-code", "1", "-P", script, "--", path] + (["--paint", paint] if paint else []), check=True)
             with open(stamp, "w") as f:
                 f.write(key)
         with open(path) as f:

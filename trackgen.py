@@ -820,7 +820,7 @@ def _gate(a, b, ground, height):
 
 PAINT_LIFT = 0.008  # painted areas on a plate / the asphalt; their outlines a little higher
 FACADE_TILE_M = {"club": 6.0, "annex": 4.0, "booth": 4.2, "shed": 3.0, "garage": 3.0}  # facade textures repeat every this many metres (textures)
-SCENERY_PREFIXES = ("CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
+SCENERY_PREFIXES = ("CAR_", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
 FAR_SKIRT_M = 0.6  # skirt hanging from the terrain's edge: no crack where the coarse surroundings meet it
 FAR_TREE_SINK_M = 1.0  # surrounding trees stand this far into the ground (coarse ground cells on slopes)
 FAR_TREE_FULL_M = 300.0  # surrounding trees farther than this from the track: two crossed planes instead of four
@@ -1109,6 +1109,31 @@ def _place_model(model, spec, ground):
     z0 = ground(*spec.get("base_at", (ox, oy)))
     return ([(ox + x * ux - y * uy, oy + x * uy + y * ux, z0 + z) for x, y, z in model["verts"]],
             [list(f) for f in model["faces"]], [tuple(uv) for uv in model["uvs"]])
+
+
+CAR_BOX = 1.4  # height of a parked car's collision box, m
+
+
+def _place_car(model, spec, ground):
+    """A parked car (features `cars`): a baked model with its origin on the ground under its middle, y towards the
+    bonnet; `heading` = where the bonnet points, degrees anticlockwise from east. Tilted to the ground under its
+    wheels. -> (verts, faces, uvs, normals), outline"""
+    h = math.radians(spec["heading"])
+    (fx, fy), (x0, y0) = (math.cos(h), math.sin(h)), spec["at"]
+    at = lambda x, y: (x0 + x * fy + y * fx, y0 - x * fx + y * fy)
+    xs, ys = [v[0] for v in model["verts"]], [v[1] for v in model["verts"]]
+    a, b = 0.42 * (max(xs) - min(xs)), 0.29 * (max(ys) - min(ys))
+    z = {(i, j): ground(*at(i * a, j * b)) for i in (-1, 1) for j in (-1, 1)}
+    z0, sx, sy = sum(z.values()) / 4, sum(i * v for (i, _), v in z.items()) / 4 / a, sum(j * v for (_, j), v in z.items()) / 4 / b
+    verts = [(*at(x, y), z0 + sx * x + sy * y + v) for x, y, v in model["verts"]]
+    normals = [(x * fy + y * fx, -x * fx + y * fy, v) for x, y, v in model["normals"]]
+    box = [at(x, y) for x, y in ((min(xs), min(ys)), (max(xs), min(ys)), (max(xs), max(ys)), (min(xs), max(ys)))]
+    return (verts, [list(f) for f in model["faces"]], [tuple(uv) for uv in model["uvs"]], normals), box + box[:1]
+
+
+def car_key(car):
+    """Name of the baked model of a car: its body and its paint."""
+    return car["model"] + "_" + car["paint"].lstrip("#").lower()
 
 
 AWNING_TILE_M = (1.44, 1.2)  # textures.pantile
@@ -1495,7 +1520,7 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     """photo / photo_near: ortho.json / ortho_near.json extents (local metres) - the terrain photo and an optional
     sharper one of the track area, draped on the grass and terrain faces wholly inside it. surroundings: the
     data/surroundings.json land round the terrain (_surroundings), photo_far: ortho_far.json, its photo. models:
-    {name: baked mesh} of assets/*.blend (build.load_models) for the buildings with a "model"."""
+    {name: baked mesh} of assets/*.blend (build.load_models) for the buildings with a "model" and the cars."""
     samples, length = resample(pts, cfg["sample_step_m"])
     n = len(samples)
     ds = length / n
@@ -1766,6 +1791,16 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
                     _merge(f"BLDG_RAIL_{st['name'].upper()}", "lamp" if st.get("rail") == "galv" else "railing", rail)]
     if lamp_parts:
         objects.append(_merge("LAMPS", "lamp", lamp_parts))
+    cars = {}
+    for c in feats.get("cars", []):  # parked cars: one object per body and paint, a collision box each
+        model = (models or {}).get(car_key(c))
+        if model:  # without Blender there are none
+            part, box = _place_car(model, c, lambda x, y: ground_z(x, y) + 0.03)  # the car park lies 3 cm over the terrain
+            cars.setdefault(car_key(c), []).append(part)
+            walls += _barrier(box, ground_z, CAR_BOX, 0.1)
+    for key, parts in cars.items():
+        objects.append({**_merge(key.upper(), f"model_{key}", [p[:3] for p in parts]),
+                        "normals": [n for p in parts for n in p[3]]})
     if feats.get("cones"):
         objects.append(_merge("CONES", "cone", [part for c in feats["cones"] for part in _cone(*c, ground_z)]))
     objects = [o if o["name"] != "1WALL" else _merge("1WALL", "collider", walls) for o in objects]
@@ -2007,7 +2042,7 @@ def ac_vertex_count(o):
     """Vertices ksEditor makes of object o: smooth shaded = one per vertex (UVs are per vertex too); flat shaded =
     counted as one per face corner, an upper bound (ksEditor merges a few corners of coplanar neighbours: 155796 of
     166239 corners for a flat 2ROAD, 75856 of 77408 for flat TYRES_RED)."""
-    if o["material"] in SMOOTH_MATERIALS:
+    if o["material"] in SMOOTH_MATERIALS or o.get("normals"):
         return len(o["verts"])
     return sum(len(f) for f in o["faces"])
 

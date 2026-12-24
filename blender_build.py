@@ -187,6 +187,7 @@ LIGHT_LEVEL = {"paint_white": 0.25, "chequer": 0.25, "tent": 0.24, "paint_mint":
                "garage": 0.3, "garage_sign": 0.3, "silo": 0.27, "church_tower": 0.3, "church_wall": 0.3, "cone": 0.27,
                "banner": 0.27, "far_hall": 0.27, "concrete": 0.3, "kerb_concrete": 0.3, "fence": 0.3, "railing": 0.3, "tyre_yellow": 0.27,
                **{f"far_wall_{k}": 0.2 for k in range(len(textures.FAR_WALL_PLASTERS))}}
+CAR_SHINE = (0.45, 60)  # parked cars: specular level and exponent of the paint and glass
 MODEL_LIGHT = 0.28  # hand-made models (assets/*.blend): as the bright facades above
 FLAT_GROUND = ("ROAD", "GRASS", "LINES_", "KERB", "APRON", "PIT", "FAR_GROUND")  # lying on the ground: no shadows
 
@@ -208,7 +209,7 @@ def ks_persistence(details):
     multilayer = {"ksAmbient": 0.4, "ksDiffuse": 0.4, "ksAlphaRef": -193}
     mats = {}
     for name in sorted(materials):
-        spec, exp = SHINE.get(name, (0.0, 10))
+        spec, exp = SHINE.get(name, CAR_SHINE if name.startswith("model_car_") else (0.0, 10))
         vals = {"ksSpecular": spec, "ksSpecularEXP": exp}
         if name in data.get("models", {}):
             vals["ksAmbient"] = vals["ksDiffuse"] = MODEL_LIGHT
@@ -431,6 +432,9 @@ for o in data["objects"]:
     if o.get("normal_up"):  # foliage sprites lit like the ground, as kn5.py writes them (not by their planes)
         me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
         me.normals_split_custom_set_from_vertices([(0.0, 0.0, 1.0)] * len(me.vertices))
+    if o.get("normals"):
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+        me.normals_split_custom_set_from_vertices([tuple(n) for n in o["normals"]])
     me.materials.append(material(o["material"]))
     ob = bpy.data.objects.new(o["name"], me)
     scene.collection.objects.link(ob)
