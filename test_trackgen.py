@@ -352,7 +352,7 @@ assert 0.15 < atlas[..., 3].mean() < 0.6, atlas[..., 3].mean()
 sb, sf, sline, sposts = trackgen._stands([[0.0, 0.0], [10.0, 0.0]], lambda x, y: 0.0, 1)
 assert sposts, "fence posts"
 assert len(sb) >= 3 * 3 and all(abs(p[1] - trackgen.FENCE["offset"]) < 1e-9 for p in sline), sline
-rows_y = {round(sum(v[1] for v in part[0]) / len(part[0]), 2) for part in sb if part[2][0][0] == 0.0}  # planks (wood uv)
+rows_y = {round(sum(v[1] for v in part[0]) / len(part[0]), 2) for part in sb if part[2][0][0] < 0.25}  # planks (red uv)
 assert any(y < 0 for y in rows_y) and any(y > 0 for y in rows_y), ("two rows of benches", rows_y)
 assert max(v[2] for v, _, _ in sf for v in v) == trackgen.FENCE["height"] - 0.05
 seat_tops = {round(max(v[2] for v in part[0]), 3) for part in sb}
@@ -388,6 +388,12 @@ for fp, k in (([[0, 0], [0, 4], [4, 4], [4, 0]], 0), ([[0, 4], [0, 0], [4, 0], [
     v, f, uv = trackgen._place_model({"verts": [[0, 0, 0], [1, 0, 0], [0, 2, 3]], "faces": [[0, 1, 2]], "uvs": [[0, 0]] * 3},
                                      {"footprint": fp, "sign_edge": k}, lambda x, y: 7.0)
     assert [tuple(round(c, 9) for c in p) for p in v] == [(0, 2, 7), (0, 1, 7), (2, 2, 10)], v
+# the low fence before the stands clears the front row of benches
+_front_row = -min(trackgen.BENCH["rows"]) + (trackgen.BENCH["planks"] * (trackgen.BENCH["plank_w"] + trackgen.BENCH["plank_gap"])) / 2
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "features.json"), encoding="utf-8") as _f:
+    for _st in json.load(_f)["stands"]:
+        assert _st["front_fence"]["offset"] > _front_row + 0.1, (_st["name"], _front_row)
+
 # landmarks: faces outwards, heights over the ground; a tower keeps its battlements
 sq = [[0, 0], [10, 0], [10, 10], [0, 10]]
 lm = trackgen._landmarks([{"kind": "tower", "footprint": sq, "height": 40, "material": "church_tower", "merlons": 5},

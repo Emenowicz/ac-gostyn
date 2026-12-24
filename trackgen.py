@@ -686,7 +686,8 @@ def _stands(points, ground, away, runs=None, fence_offset=None):
                 return a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), ux, uy
             s -= d
     B, F = BENCH, FENCE
-    red, yellow, metal = (0.0, 0.0, 0.25, 1.0), (0.25, 0.0, 0.5, 1.0), (0.5, 0.0, 1.0, 1.0)
+    # inset: at the very edge the neighbouring colour bleeds in
+    red, yellow, metal = (0.01, 0.0, 0.24, 1.0), (0.26, 0.0, 0.49, 1.0), (0.51, 0.0, 0.99, 1.0)
     if runs is None:
         runs, s = [], B["gap"] / 2
         while s + B["unit"] <= total:
@@ -1608,7 +1609,7 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
                                     st.get("fence_offset"))
         ff = st.get("front_fence")
         if ff:  # a low fence along the whole bench line on the track side (project author), collision in 1WALL
-            front = _offset_line([tuple(p) for p in st["points"]], ff.get("offset", 0.6) * (-1 if side > 0 else 1))
+            front = _offset_line([tuple(p) for p in st["points"]], ff.get("offset", 1.2) * (-1 if side > 0 else 1))
             fm, fp = _fence(front, ground_z, ff.get("height", 1.0), ff.get("post_every", 2.0))
             f += fm
             posts += fp

@@ -224,7 +224,7 @@ dostaje też kolizję w `1WALL`); obrys ławek z ortofotomapy 5 cm, wygląd ze z
 metrach ciągłej) – żółte linie zjazdu do pitu ułożone porządnie, nie jak na zdjęciu: osobny pas 2,3 m przy lewej krawędzi – przy zjeździe 20 m
 przerywanej, 22 m ciągłej i łuk do alei padoku, przy wyjeździe łuk z alei na linię korytarza, ciągła 12 m za wylotem,
 potem przerywana; `"arrows"`: malowane strzałki (`at`, `dir`, `length`) – `LINES_YELLOW_ROAD`, materiał `paint_yellow`.
-`"front_fence"` (w `stands`): niski płotek 1 m przed ławkami od strony toru na całej długości. `"tents"`: białe
+`"front_fence"` (w `stands`): niski płotek przed ławkami od strony toru na całej długości, `offset` metrów przed linią trybun (z ortofotomapy ok. 1,2; pierwszy rząd ławek sięga 0,8 m przed linię). `"tents"`: białe
 namioty sędziowskie (`at`, `size`, `turn`; przy linii startu i po drugiej stronie toru, przy oponach, gdzie kolorowe przechodzą w czarne) z kolizją.
 `"banners"`: banery 3 × 0,9 m z oficjalnym logo toru (`data/logo_kartodrom.png` ze strony kartodrom-gostyn.pl,
 przycięte do owalu) na wskazanym ogrodzeniu (`fence`, `at_m` metrów wzdłuż niego), zwrócone do toru.
