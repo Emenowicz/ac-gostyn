@@ -17,7 +17,7 @@ ROAD_UV_M = 8.0  # asphalt (track and plates): a bigger tile, so its repeats don
 # the stack's top are separate ring bands, so the grooves and rims stay sharp); the rest is flat shaded, and ksEditor
 # then splits a vertex into a copy per face around it (the copies count towards the KN5 65534-vertex limit, see
 # ac_vertex_count; the tyre stacks are split into several objects)
-SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
+SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "crack", "brake_text", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
                     "tyre_red", "tyre_yellow", "tyre_black"}
 GROUND_SINK_M = 0.05  # terrain sits below the drivable surfaces to avoid z-fighting
 EDGE_BLEND_M = 2.0  # beyond the asphalt edge the ground height eases from the track's into a smooth average
@@ -1097,7 +1097,7 @@ def _building(spec, ground):
 
 
 AWNING_TILE_M = (1.44, 1.2)  # textures.pantile
-CONE_M = (0.16, 0.025, 0.7, 0.36)  # traffic cone: radius at the foot and the top, height, side of its base plate
+CONE_M = (0.125, 0.025, 0.5, 0.3)  # traffic cone: radius at the foot and the top, height (its shadow on the photo), base plate
 
 
 def _cone(x, y, ground):
@@ -1117,12 +1117,15 @@ def _cone(x, y, ground):
 ROAD_TEXT_M = (7.2, 0.65)  # textures.road_text
 
 
-def _road_text(spec, zfn):
-    """The name painted on the asphalt: a strip from `at` (the first letter's foot) along `dir`, following the road."""
+BRAKE_TEXT_M = (1.46, 0.31)  # textures.brake_text
+
+
+def _road_text(spec, zfn, size=ROAD_TEXT_M):
+    """Letters painted on the asphalt: a strip from `at` (the first letter's foot) along `dir`, following the road."""
     (x, y), (dx, dy) = spec["at"], spec["dir"]
     d = math.hypot(dx, dy)
     dx, dy = dx / d, dy / d
-    n, (length, tall) = 14, ROAD_TEXT_M
+    n, (length, tall) = 14, size
     v, uv = [], []
     for k in range(n + 1):
         for e in (0, 1):  # the letters' tops to the left of the reading direction
@@ -1358,6 +1361,24 @@ def _ribbon(points, width, zfn):
     for i in range(m - 1):
         faces.append([2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1])  # right, right next, left next, left: up
     return verts, faces, uvs
+
+
+CRACK_KINDS = {"sealed": 0.0, "open": 0.5}  # texture crack: which half across holds this kind
+CRACK_RIBBON = 2.2  # the ribbon's width / the crack's `width`: room for the line's wandering in the texture
+
+
+def _crack(spec, zfn, k=0):
+    """A crack in the asphalt: a ribbon along its points with the half of the texture that shows its `kind`, narrowing
+    to a point at both ends. k (its number) shifts the texture along, so the cracks don't all look the same."""
+    pts = _densify([tuple(p) for p in spec["points"]], 0.25)
+    v, f, uv = _ribbon(pts, 1.0, lambda x, y: 0.0)
+    n, u0, out = len(pts), CRACK_KINDS[spec["kind"]], []
+    for i, (x, y, _) in enumerate(v):
+        cx, cy = pts[i // 2]
+        w = spec["width"] * CRACK_RIBBON * min(1.0, 0.15 + 0.3 * min(i // 2, n - 1 - i // 2))
+        px, py = cx + (x - cx) * w, cy + (y - cy) * w
+        out.append((px, py, zfn(px, py)))
+    return out, f, [(u0 + 0.5 * u, t + 0.37 * k) for u, t in uv]
 
 
 HOSE_R = 0.05  # the hoses edging the children's track lie on the asphalt [m]
@@ -1643,10 +1664,12 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
                                          colour=colours.get(name)).items():
             if part[1]:
                 stacks[colour].append(part)
+    kerb_top = lambda x, y: max(ground_z(x, y), z_at(x, y) + GROUND_SINK_M) - 0.02
     for grp in (features or {}).get("tyre_groups", []):  # loose tyres, one stack per point (the paddock mini track)
         ht = grp.get("height", cfg["wall_height_m"])
         for p in grp["points"]:
-            for colour, part in _tyre_stacks([tuple(p), tuple(p)], lambda x, y: ground_z(x, y) - 0.02, ht,
+            for colour, part in _tyre_stacks([tuple(p), tuple(p)], kerb_top if grp.get("on_kerb") else
+                                             lambda x, y: ground_z(x, y) - 0.02, ht,
                                              colour=grp.get("tyres")).items():
                 if part[1]:
                     stacks[colour].append(part)
@@ -1746,7 +1769,7 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     if lamp_parts:
         objects.append(_merge("LAMPS", "lamp", lamp_parts))
     if feats.get("cones"):
-        objects.append(_merge("CONES", "cone", [part for c in feats["cones"] for part in _cone(*c, ground_z)]))
+        objects.append(_merge("CONES", "cone", [part for c in feats["cones"] for part in _cone(*c, kerb_top)]))
     objects = [o if o["name"] != "1WALL" else _merge("1WALL", "collider", walls) for o in objects]
 
     # painted markings (visual only, lifted like the edge lines; the chequered line a little higher where they cross)
@@ -1780,6 +1803,15 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     for ar in (features or {}).get("arrows", []):
         marks.setdefault(f"paint_{ar.get('colour', 'white')}", []).extend(
             _arrow(ar["at"], ar["dir"], ar.get("length", 1.5), on_any))
+    for bl in (features or {}).get("brake_lines", []):  # a white bar, HAMUJ (brake) and a thin red line behind it
+        marks.setdefault("paint_white", []).append(_ribbon(_densify(bl["bar"], 0.5), 0.15, on_any))
+        marks.setdefault("paint_red", []).append(_ribbon(_densify(bl["red"], 0.5), 0.08, on_any))
+    if (features or {}).get("brake_lines"):
+        objects.append(_merge("LINES_BRAKE", "brake_text", [_road_text(bl, lambda x, y: on_any(x, y) + 0.5 * lift, BRAKE_TEXT_M)
+                                                            for bl in features["brake_lines"]]))
+    if (features or {}).get("cracks"):  # under the paint
+        objects.append(_merge("LINES_CRACKS", "crack", [_crack(c, lambda x, y: on_any(x, y) - 0.75 * lift, k)
+                                                        for k, c in enumerate(features["cracks"])]))
     if (features or {}).get("road_text"):
         objects.append(_merge("LINES_TEXT", "road_text", [_road_text(features["road_text"], on_road(2 * lift))]))
     for mat, parts in marks.items():

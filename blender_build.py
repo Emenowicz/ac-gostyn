@@ -19,7 +19,8 @@ with open(src) as f:
 COLORS = {"grass": (0.18, 0.40, 0.12), "ground": (0.22, 0.36, 0.15)}
 INVISIBLE = {"collider"}  # fully transparent (alpha 0): collision-only objects, shader ksPerPixelAT in ksEditor
 ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "fence": lambda: textures.fence_mesh(),
-                  "fence_wire": lambda: textures.fence_wire(), "road_text": lambda: textures.road_text()}  # cut out (alpha test)
+                  "fence_wire": lambda: textures.fence_wire(), "road_text": lambda: textures.road_text(),
+                  "brake_text": lambda: textures.brake_text(), "crack": lambda: textures.crack()}  # cut out (alpha test)
 PHOTOS = ("ortho", "ortho_near")  # orthophotos: + mask and detail textures (ksMultilayer in ksEditor)
 MATTE = set(PHOTOS) | {"grass", "ground", "ortho_far"}
 # the wide photo round the terrain (surroundings: distant ground and roofs) - far away, so no mask or detail layers
@@ -188,7 +189,7 @@ def detail_textures():
 
 # specular (ksSpecular, ksSpecularEXP) per material for ksEditor; the rest stays matte (grass, soil, photo terrain)
 SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_apron_red": (0.15, 20), "kerb_concrete": (0.1, 15),
-         "concrete": (0.05, 10), "paint_white": (0.25, 30), "paint_mint": (0.25, 30), "paint_yellow": (0.25, 30),
+         "concrete": (0.05, 10), "paint_white": (0.25, 30), "paint_mint": (0.25, 30), "paint_yellow": (0.25, 30), "paint_red": (0.25, 30),
          "chequer": (0.25, 30), "banner": (0.15, 20), "tent": (0.1, 10),
          "tyre_red": (0.15, 15), "tyre_yellow": (0.15, 15), "tyre_black": (0.15, 15), "bench": (0.1, 15),
          "fence": (0.3, 20), "fence_wire": (0.2, 15)}
@@ -198,7 +199,7 @@ SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_apron_red": (0.15, 
 # walls 0.20, the surroundings 0.21 (diffuse x detail x magicMult x (ambient + diffuse), read from magione.kn5). The
 # colours stay; asphalt, grass, kerbs and trees already sat at or under magione's and keep their values
 LIGHT_LEVEL = {"paint_white": 0.25, "chequer": 0.25, "tent": 0.24, "paint_mint": 0.26, "paint_yellow": 0.26,
-               "paint_blue": 0.3, "club": 0.23, "annex": 0.26, "booth": 0.26, "booth_side": 0.26, "annex_sign": 0.3, "booth_sign": 0.3, "road_text": 0.25, "hose": 0.27,
+               "paint_blue": 0.3, "club": 0.23, "annex": 0.26, "booth": 0.26, "booth_side": 0.26, "annex_sign": 0.3, "booth_sign": 0.3, "road_text": 0.25, "brake_text": 0.25, "paint_red": 0.3, "hose": 0.27,
                "garage": 0.3, "garage_sign": 0.3, "silo": 0.27, "church_tower": 0.3, "church_wall": 0.3, "cone": 0.27,
                "banner": 0.27, "far_hall": 0.27, "concrete": 0.3, "kerb_concrete": 0.3, "fence": 0.3, "railing": 0.3, "tyre_yellow": 0.27,
                **{f"far_wall_{k}": 0.2 for k in range(len(textures.FAR_WALL_PLASTERS))}}

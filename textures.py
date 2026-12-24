@@ -409,6 +409,9 @@ GLYPHS = {  # 5 x 7 block letters for the club sign (rows top to bottom)
     "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
     "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
     "Ń": ["00010", "10101", "11001", "10101", "10011", "10001", "10001"],
+    "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+    "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+    "J": ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
     "a": ["00000", "00000", "01110", "00001", "01111", "10001", "01111"],
     "r": ["00000", "00000", "10110", "11001", "10000", "10000", "10000"],
     "t": ["01000", "01000", "11100", "01000", "01000", "01001", "00110"],
@@ -845,6 +848,54 @@ def road_text(seed=280, ppm=128):
     return np.dstack((white, mask[..., 0] * worn))
 
 
+BRAKE_TEXT, BRAKE_TEXT_M = "HAMUJ", (1.46, 0.31)  # trackgen.BRAKE_TEXT_M
+
+
+def brake_text(seed=281, ppm=256):
+    """HAMUJ (brake) in front of the corners, RGBA like road_text (orthophoto 2026-04: 1.46 x 0.31 m)."""
+    w, h = int(BRAKE_TEXT_M[0] * ppm), int(BRAKE_TEXT_M[1] * ppm)
+    mask = np.zeros((h, w, 3))
+    _letters(mask, BRAKE_TEXT, 0.0, 0.0, BRAKE_TEXT_M[0] / 29, BRAKE_TEXT_M[1] / 7, 1.0, ppm)
+    worn = np.clip(0.88 + 0.12 * noise((h, w), 2, seed), 0, 1)
+    return np.dstack((np.ones((h, w, 3)) * np.asarray(WHITE), mask[..., 0] * worn))
+
+
+def crack(w=256, h=2048, seed=282):
+    """Cracks in the asphalt, RGBA, a 4 m tile along v; across: left half "sealed" (a smear of light grey sealant with
+    the crack open again in its middle, as on the ground photo of 2025), right half "open" (a thin dark crack with
+    crumbled, slightly darker edges). Both wander across their half."""
+    half = w // 2
+    y = np.arange(h) / h * 2 * np.pi
+    rng = np.random.default_rng(seed)
+
+    def wander(amp, lo, hi):  # periodic along v, so the tile repeats without a jump
+        k = np.arange(lo, hi)
+        a, p = rng.normal(size=len(k)) / k ** 0.8, rng.uniform(0, 2 * np.pi, len(k))
+        s = (a[:, None] * np.sin(k[:, None] * y + p[:, None])).sum(0)
+        return amp * s / np.abs(s).max()
+    x = (np.arange(half) + 0.5) / half - 0.5  # across one half, -0.5 .. 0.5 of the ribbon
+    rough = noise((h, half), 3, seed + 1)
+    out = np.zeros((h, w, 4))
+    # sealed: the band's two edges wander on their own
+    mid = wander(0.06, 2, 20)
+    core = np.abs(x[None] - (mid + wander(0.05, 12, 90))[:, None])
+    left, right = 0.23 + wander(0.09, 4, 50), 0.23 + wander(0.09, 4, 50)
+    d = x[None] - mid[:, None]
+    band = np.minimum(d + left[:, None], right[:, None] - d) + 0.012 * rough
+    gap = np.clip(0.017 + wander(0.016, 3, 40), 0.004, 1)[:, None]
+    dark = smoothstep(gap + 0.014, gap, core)
+    rgb = mix(np.ones((h, half, 3)) * (0.50, 0.49, 0.47) * (1 + 0.05 * rough[..., None]), (0.10, 0.10, 0.10), dark)
+    out[:, :half] = np.dstack((np.clip(rgb, 0, 1), np.maximum(0.75 * smoothstep(0.0, 0.04, band), 0.95 * dark)))
+    # open
+    core = np.abs(x[None] - (wander(0.10, 2, 20) + wander(0.06, 12, 90))[:, None])
+    gap = np.clip(0.035 + wander(0.025, 3, 60), 0.008, 1)[:, None]
+    dark = smoothstep(gap + 0.03, gap, core + 0.008 * rough)
+    crumb = 0.35 * smoothstep(0.20, 0.03, core + 0.02 * rough)
+    out[:, half:] = np.dstack((np.ones((h, half, 3)) * (0.15, 0.15, 0.15), np.maximum(0.9 * dark, crumb)))
+    out[:, [0, half - 1, half, w - 1], 3] = 0  # nothing bleeds from one half into the other
+    return out
+
+
 # landmarks on the skyline (trackgen._landmarks)
 BRICK = (0.50, 0.24, 0.17)
 
@@ -1090,6 +1141,7 @@ SURFACES = {"road": (asphalt, 6.0), "concrete": (concrete, 4.0), "kerb": (kerb_s
             "bench": (bench_atlas, 2.0),
             "paint_blue": (lambda: paint_white(seed=66, colour=(0.45, 0.62, 0.82)), 2.0),  # paddock pit strip
             "paint_yellow": (lambda: paint_white(seed=67, colour=(0.86, 0.74, 0.24)), 2.0),  # pit entry / exit lines
+            "paint_red": (lambda: paint_white(seed=69, colour=(0.52, 0.27, 0.25)), 2.0),  # faded thin lines by the brake bars
             "club": (club_facade, 2.0), "annex": (annex_facade, 2.0), "annex_sign": (annex_sign, 2.0),
             "roof_red": (red_roof, 2.0), "awning": (pantile, 3.0),
             "booth": (booth_facade, 2.0), "booth_sign": (booth_sign, 2.0), "booth_side": (booth_side, 2.0),

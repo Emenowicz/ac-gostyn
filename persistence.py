@@ -17,7 +17,7 @@ SHADERS = {
                                  ("txDetailA", 5), ("txDetailNM", 21)], False),
     "ksPerPixelAT": (_BASE, [("txDiffuse", 0)], True),
 }
-BLENDED = {"fence", "fence_wire", "road_text"}  # materials alpha-blended instead of cut out, as magione's transp_AB (ksPerPixel, blend 1)
+BLENDED = {"fence", "fence_wire", "road_text", "brake_text", "crack"}  # materials alpha-blended instead of cut out, as magione's transp_AB (ksPerPixel, blend 1)
 # lighting response shared by all materials (as on the Kunos tracks, e.g. magione: kerbs 0.3-0.4 / 0.35-0.4); ksEditor's
 # defaults are ambient 0 (black in shade) and diffuse 0.8 (washed out in the sun)
 LIGHT = {"ksAmbient": 0.35, "ksDiffuse": 0.35, "ksSpecular": 0.0, "ksSpecularEXP": 10.0}
