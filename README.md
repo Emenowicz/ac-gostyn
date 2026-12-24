@@ -143,7 +143,7 @@ Do obejrzenia modelu albo gdyby gra nie przyjęła KN5 z `kn5.py`:
    Trawa i ziemia są matowe (fresnel 0). Podgląd w `.blend` pokazuje zdjęcie już z detalem (FBX niesie samo zdjęcie).
 
    **Asfalt** działa tak samo: bazą jest `road_macro` – jasność asfaltu ze zdjęcia 5 cm (zjeżdżona linia jazdy,
-   jaśniejsze i ciemniejsze odcinki; bez białych linii, opon i trawy, przycięte do −10…+20 %, bo głębsze ciemne plamy
+   jaśniejsze i ciemniejsze odcinki; bez białych linii, opon i trawy, kontrast × 1,5 (`textures.MACRO_GAIN`), żeby smugi gumy i piasku było widać z kokpitu, przycięte do −18…+30 %, bo głębsze ciemne plamy
    to cień drzew, który AC rysuje sam), detalem kafel `road` 8 × 8 m (2048 px, bez wyróżniających się plam, żeby
    nie było widać powtórzeń). Maska `mask_r` = sam kanał R, `magicMult` = 1,5 (baza jest szara, 0,5 = mediana asfaltu
    toru). Połysk pod niskim kątem jest słabszy niż u Kunos (`fresnelMaxLevel` 0,5 zamiast 1,8): ich asfalt ma maskę
