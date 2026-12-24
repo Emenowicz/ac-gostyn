@@ -248,7 +248,9 @@ wynik w `build/cache/models/`; większy budynek może mieć w scenie własną w�
 prostej startowej. `"lamps"`: `[x, y, wysokość]` – latarnie (klosze widać na ortofotomapie). `"stairs"`: schody
 z czerwono-żółtą barierką po obu stronach (padok–trybuny, po obu bokach wieży); `"open": true` – stalowe, ażurowe (do
 drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` bez kolizji. `"cars"`: zaparkowane auta – `model` (`assets/car_hatch`, `car_sedan`,
-`car_estate`, `car_mpv`, `car_suv`), lakier `paint` (`"#rrggbb"`, przemalowuje węzeł RGB o nazwie `paint`), środek `at` i `heading` (kierunek maski w stopniach od wschodu, przeciwnie do zegara); z kolizją, bez Blendera ich nie ma. `"road_text"`: napis
+`car_estate`, `car_mpv`, `car_suv`), lakier `paint` (`"#rrggbb"`, przemalowuje węzeł RGB o nazwie `paint`), środek `at` i `heading` (kierunek maski w stopniach od wschodu, przeciwnie do zegara); z kolizją, bez Blendera ich nie ma.
+`"photo_shadows"`: obrysy miejsc, gdzie na zdjęciu na asfalt toru pada cień drzew – mapa jasności `road_macro` bierze
+tam jasność asfaltu obok (cienie rysuje gra). `"road_text"`: napis
 „KARTODROM GOSTYŃ” na lewym pasie za linią startu (`LINES_TEXT`, materiał `road_text`); na zdjęciu lotniczym z kwietnia
 2026 jeszcze go nie ma, położenie (ok. ±1 m) ze zdjęcia z września 2026.
 `"landmarks"`: to, co widać na horyzoncie (`FAR_MARK_*`): wieża i nawa kościoła św. Małgorzaty (`tower`, `gable`; obrys z OSM,

@@ -1088,6 +1088,8 @@ def generate(cfg):
                    "photo": os.path.join(CACHE, "ortho.bmp") if photo else None,
                    "photo_near": os.path.join(CACHE, "ortho_near.bmp") if photo and near else None,
                    "photo_far": os.path.join(CACHE, "ortho_far.bmp") if photo and far and sur else None,
+                   "photo_shadows": [[[a * x + b * y + c for a, b, c in near["uv"]] for x, y in s["points"]]
+                                     for s in feats.get("photo_shadows", [])] if photo and near and feats else [],
                    "tree_models": tree_model_paths(), "cache": CACHE,
                    "models": {f"model_{n}": os.path.join(CACHE, "models", n) for n in models}}, f)
     write_preview(geo, os.path.join(BUILD, "preview.svg"))

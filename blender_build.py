@@ -133,7 +133,23 @@ def road_macro():
     img.pixels.foreach_get(px)
     uvs = [uv for o in data["objects"] if o["name"] in ROAD_NAMES + ("2ROAD",) for uv in o["uvs"]]
     ref = tuple(np.clip(np.array([[int(v * h) for _, v in uvs], [int(u * w) for u, _ in uvs]]), 0, h - 1))
-    ratio = textures.asphalt_macro(px.reshape(h, w, 4)[..., :3], ref_px=ref)  # 1 = the track's median asphalt
+    shade = np.zeros((h, w), bool)
+    for poly in data.get("photo_shadows", []):  # features.json photo_shadows, in the photo's UVs
+        v, u = np.mgrid[0:h, 0:w]
+        u, v, inside = (u + 0.5) / w, (v + 0.5) / h, np.zeros((h, w), bool)
+        for (u1, v1), (u2, v2) in zip(poly, poly[1:] + poly[:1]):
+            if v1 != v2:
+                inside ^= ((v1 > v) != (v2 > v)) & (u < (u2 - u1) * (v - v1) / (v2 - v1) + u1)
+        shade |= inside
+    track = np.zeros((h, w), bool)
+    for o in data["objects"]:
+        if o["name"] in ROAD_NAMES and shade.any():
+            px_uv = np.array(o["uvs"]) * (w, h)
+            for f in o["faces"]:  # small, nearly square cells: their middle halves are enough, clear of the edge lines
+                lo, hi = px_uv[f].min(0), px_uv[f].max(0)
+                (x1, y1), (x2, y2) = np.maximum(lo + (hi - lo) / 4, 0).astype(int), (hi - (hi - lo) / 4).astype(int) + 1
+                track[y1:y2, x1:x2] = True
+    ratio = textures.asphalt_macro(px.reshape(h, w, 4)[..., :3], ref_px=ref, shadows=shade, track=track)  # 1 = the track's median
     macro = save_image("road_macro", np.repeat((MACRO_GREY * ratio)[..., None], 3, axis=2))
     make, strength = textures.SURFACES["road"]
     albedo, height = make()
