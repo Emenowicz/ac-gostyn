@@ -423,6 +423,12 @@ for mat in ("church_tower", "church_wall", "silo"):
             assert n_[0] * (m_[0] - c_[0]) + n_[1] * (m_[1] - c_[1]) > 0, (mat, "faces out")
 rt = trackgen._road_text({"at": [0, 0], "dir": [0, 1]}, lambda x, y: 0.0)
 assert trackgen._normal(rt[0], rt[1][0])[2] > 0 and min(v[0] for v in rt[0]) == -trackgen.ROAD_TEXT_M[1], "tops to the left"
+# cracks: a ribbon facing up, pointed at both ends, each kind on its own half of the texture
+for kind, (u0, u1) in (("sealed", (0.0, 0.5)), ("open", (0.5, 1.0))):
+    cv, cf, cuv = trackgen._crack({"kind": kind, "width": 0.2, "points": [[0, 0], [3, 0.4], [6, 0]]}, lambda x, y: 0.0, 3)
+    wide = [math.dist(cv[i], cv[i + 1]) for i in range(0, len(cv), 2)]
+    assert all(trackgen._normal(cv, f)[2] > 0 for f in cf) and all(u0 <= u <= u1 for u, _ in cuv)
+    assert max(wide[0], wide[-1]) < 0.1 and abs(max(wide) - 0.2 * trackgen.CRACK_RIBBON) < 1e-6, wide
 # paint: a 2-band grid -> mint on every other box, a blue strip, white outlines, all just above the surface
 pt = trackgen._paint([{"kind": "grid", "corners": [[0, 2], [4, 2], [4, 0], [0, 0]], "cols": 4,
                        "bands": [[0, 0.5, "boxes"], [0.5, 1, "blue"]], "line": 0.05}], lambda x, y: 1.0)

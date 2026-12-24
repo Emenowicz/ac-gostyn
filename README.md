@@ -224,6 +224,11 @@ dostaje też kolizję w `1WALL`); obrys ławek z ortofotomapy 5 cm, wygląd ze z
 metrach ciągłej) – żółte linie zjazdu do pitu ułożone porządnie, nie jak na zdjęciu: osobny pas 2,3 m przy lewej krawędzi – przy zjeździe 20 m
 przerywanej, 22 m ciągłej i łuk do alei padoku, przy wyjeździe łuk z alei na linię korytarza, ciągła 12 m za wylotem,
 potem przerywana; `"arrows"`: malowane strzałki (`at`, `dir`, `length`) – `LINES_YELLOW_ROAD`, materiał `paint_yellow`.
+`ideal_line` w `road_lines` to żółta przerywana linia przejazdu wokół całego toru, odczytana z ortofotomapy 5 cm.
+`"brake_lines"`: miejsca hamowania – biały pas (`bar`), napis HAMUJ (`at`, `dir` jak w `road_text`) i cienka czerwona linia
+(`red`), `LINES_BRAKE`. `"cracks"`: pęknięcia asfaltu (`points`, `width`, `kind`: `sealed` – zalane jasną masą i znów
+pęknięte w środku, `open` – cienkie, ciemne), tylko wygląd, `LINES_CRACKS` z teksturą `crack`; przebieg z ortofotomapy, wygląd ze
+zdjęcia z ziemi. Cienkie jasne i ciemne linie w poprzek toru przy zachodnim nawrocie to przewody i ich cienie, nie pęknięcia.
 `"front_fence"` (w `stands`): niski płotek przed ławkami od strony toru na całej długości, `offset` metrów przed linią trybun (z ortofotomapy ok. 1,2; pierwszy rząd ławek sięga 0,8 m przed linię). `"tents"`: białe
 namioty sędziowskie (`at`, `size`, `turn`; przy linii startu i po drugiej stronie toru, przy oponach, gdzie kolorowe przechodzą w czarne) z kolizją.
 `"banners"`: banery 3 × 0,9 m z oficjalnym logo toru (`data/logo_kartodrom.png` ze strony kartodrom-gostyn.pl,
@@ -247,7 +252,9 @@ i wypala kolor z cieniami zakamarków oraz relief do jednej tekstury 2048 px (ok
 wynik w `build/cache/models/`; większy budynek może mieć w scenie własną właściwość `texture_px`, np. 4096). Bez Blendera zostaje bryła z obrysu; kolizja zawsze idzie z obrysu. `"boards"`: tablica wyników na dwóch słupach za ostatnimi oponami po lewej na
 prostej startowej. `"lamps"`: `[x, y, wysokość]` – latarnie (klosze widać na ortofotomapie). `"stairs"`: schody
 z czerwono-żółtą barierką po obu stronach (padok–trybuny, po obu bokach wieży); `"open": true` – stalowe, ażurowe (do
-drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` bez kolizji. `"cars"`: zaparkowane auta – `model` (`assets/car_hatch`, `car_sedan`,
+drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` (0,5 m) bez kolizji, na tarce albo na trawie; przy wierzchołkach stoją tam,
+gdzie ortofotomapa z 2026 r. pokazuje ich cienie, obok pojedynczych opon (`tyre_groups` `apex_*` z `"on_kerb": true`).
+`"cars"`: zaparkowane auta – `model` (`assets/car_hatch`, `car_sedan`,
 `car_estate`, `car_mpv`, `car_suv`), lakier `paint` (`"#rrggbb"`, przemalowuje węzeł RGB o nazwie `paint`), środek `at` i `heading` (kierunek maski w stopniach od wschodu, przeciwnie do zegara); z kolizją, bez Blendera ich nie ma.
 `"photo_shadows"`: obrysy miejsc, gdzie na zdjęciu na asfalt toru pada cień drzew – mapa jasności `road_macro` bierze
 tam jasność asfaltu obok (cienie rysuje gra). `"road_text"`: napis
@@ -379,7 +386,6 @@ Obiekty w AC (pierwsza cyfra + nazwa nawierzchni = fizyka): `1ROAD`, `2ROAD` (p�
 ## 8. Do zrobienia
 
 - strojenie fizyki po kolejnych przejazdach (cel: 50–52 s);
-- pachołki przy wierzchołkach;
 - przestrojenie `fit.classify()` do zdjęcia z 2026 r. (patrz uwaga w rozdziale 6).
 
 ## Źródła danych i licencje

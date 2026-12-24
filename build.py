@@ -178,7 +178,7 @@ def fetch_elevation(cfg):
 
 
 FEATURES_MULTILINE = {"painted_lines", "painted_cross", "barriers", "kerbs", "extra_asphalt", "stands", "trees",
-                      "tyre_groups", "cameras", "landmarks"}
+                      "tyre_groups", "cameras", "landmarks", "road_lines", "brake_lines", "cracks"}
 
 
 def write_features(feats):
@@ -1184,7 +1184,7 @@ def write_ortho_overlay(geo, pts, path):
 EXT_CONFIG = {"GRASS_FX": {
     "GRASS_MATERIALS": "ortho_near, ortho",
     "OCCLUDING_MATERIALS": "road, kerb, kerb_apron, kerb_apron_red, kerb_concrete, concrete, paint_white, paint_mint, "
-                           "paint_blue, paint_yellow, chequer, tyre_red, tyre_yellow, tyre_black, roof, roof_red",
+                           "paint_blue, paint_yellow, paint_red, chequer, tyre_red, tyre_yellow, tyre_black, roof, roof_red",
     "SHAPE_SIZE": 0.8, "SHAPE_CUT": 1, "SHAPE_TIDY": 1}}
 
 
