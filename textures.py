@@ -1081,6 +1081,7 @@ SURFACES = {"road": (asphalt, 6.0), "concrete": (concrete, 4.0), "kerb": (kerb_s
             "church_roof": (lambda: red_roof(seed=292, colour=(0.52, 0.20, 0.12)), 1.0), "monument": (monument, 0.5),
             "shed": (shed_facade, 2.0), "far_hall": (hall_facade, 1.5), "roof": (roof, 2.0), "timing_board": (timing_board, 0.5),
             "lamp": (lamp_atlas, 0.5), "railing": (railing, 0.5), "banner": (banner, 0.5),
+            "hose": (lambda: paint_white(seed=73, colour=(0.86, 0.36, 0.27)), 0.5),  # orange hoses of the children's track
             "tent": (lambda: paint_white(seed=68, colour=(0.95, 0.95, 0.94)), 0.5),  # canopy canvas
             **{f"far_wall_{k}": ((lambda k=k, c=c: house_facade(c, 300 + k)), 1.0) for k, c in enumerate(FAR_WALL_PLASTERS)}}
 # tile seams that must be invisible (0 = along v, 1 = along u): facades repeat along the walls only, the sign and

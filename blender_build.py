@@ -36,7 +36,7 @@ STRIPES = {}  # stripes per tile, axis (0 = u / image x, 1 = v / image y)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import persistence  # noqa: E402
 import textures  # noqa: E402  (numpy, bundled with Blender)
-from trackgen import ROAD_NAMES, ROAD_UV_M, SMOOTH_MATERIALS  # noqa: E402
+from trackgen import ROAD_NAMES, ROAD_UV_M, SMOOTH_MATERIALS, YARD_UV_M  # noqa: E402
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -142,6 +142,14 @@ def road_macro():
     return macro, tile
 
 
+def yard_macro():
+    """yard.png: the car park's brightness map, 0.5 = the track's median asphalt, with faint large patches (no photo:
+    its shadows and parked cars are why the car park has asphalt of its own). Detail = the asphalt tile, as on road."""
+    import numpy as np
+    ratio = 0.97 + 0.025 * textures.noise((512, 512), 24, 71) + 0.02 * textures.noise((512, 512), 6, 72)
+    return save_image("yard", np.repeat((MACRO_GREY * ratio)[..., None], 3, axis=2))
+
+
 def tree_atlas():
     """The tree sprites: rendered from the CC0 tree models (tree_bake.py, cached) once build.py fetch-trees has
     downloaded them, else the procedural ones (textures.tree_atlas: one view, repeated in every view row)."""
@@ -175,7 +183,7 @@ SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_apron_red": (0.15, 
 # walls 0.20, the surroundings 0.21 (diffuse x detail x magicMult x (ambient + diffuse), read from magione.kn5). The
 # colours stay; asphalt, grass, kerbs and trees already sat at or under magione's and keep their values
 LIGHT_LEVEL = {"paint_white": 0.25, "chequer": 0.25, "tent": 0.24, "paint_mint": 0.26, "paint_yellow": 0.26,
-               "paint_blue": 0.3, "club": 0.23, "annex": 0.26, "booth": 0.26, "booth_side": 0.26, "annex_sign": 0.3, "booth_sign": 0.3, "road_text": 0.25,
+               "paint_blue": 0.3, "club": 0.23, "annex": 0.26, "booth": 0.26, "booth_side": 0.26, "annex_sign": 0.3, "booth_sign": 0.3, "road_text": 0.25, "hose": 0.27,
                "garage": 0.3, "garage_sign": 0.3, "silo": 0.27, "church_tower": 0.3, "church_wall": 0.3, "cone": 0.27,
                "banner": 0.27, "far_hall": 0.27, "concrete": 0.3, "kerb_concrete": 0.3, "fence": 0.3, "railing": 0.3, "tyre_yellow": 0.27,
                **{f"far_wall_{k}": 0.2 for k in range(len(textures.FAR_WALL_PLASTERS))}}
@@ -216,17 +224,17 @@ def ks_persistence(details):
                           {"txDiffuse": f"{name}.png", "txMask": f"{name}_mask.png", "txDetailR": "grass_detail.png",
                            "txDetailG": "soil_detail.png", "txDetailB": "grass_detail.png",
                            "txDetailA": "grass_detail.png", "txDetailNM": "grass_detail_nm.png"})
-        elif name == "road" and ROAD_MACRO:
+        elif name in ("road", "yard") and ROAD_MACRO:
             tile = round(1 / ROAD_UV_M, 3)
             mats[name] = ("ksMultilayer_fresnel_nm",
                           {**vals, **multilayer, "ksSpecularEXP": 8,
                            "multR": tile, "multG": tile, "multB": tile, "multA": tile,
                            "magicMult": round(ROAD_GAIN / MACRO_GREY, 2),
-                           "detailNMMult": round(1 / (uv_per_m("photo_near") * ROAD_UV_M), 1),
+                           "detailNMMult": round(1 / ((uv_per_m("photo_near") if name == "road" else 1 / YARD_UV_M) * ROAD_UV_M), 1),
                            # sheen at grazing angles, much weaker than Kunos' 2 / 1.8: those have a reflection mask
                            # in the diffuse alpha, road_macro's alpha is 1 everywhere
                            "tarmacSpecularMultiplier": 1, "fresnelC": 0.0, "fresnelEXP": 4, "fresnelMaxLevel": 0.5},
-                          {"txDiffuse": "road_macro.png", "txMask": "mask_r.png", "txDetailR": "road.png",
+                          {"txDiffuse": "road_macro.png" if name == "road" else "yard.png", "txMask": "mask_r.png", "txDetailR": "road.png",
                            "txDetailG": "road.png", "txDetailB": "road.png", "txDetailA": "road.png",
                            "txDetailNM": "road_nm.png"})
         elif name == FAR_PHOTO:  # plain photo, lit like the terrain photo (its detail averages out to the photo)
@@ -306,9 +314,9 @@ def preview_details(details):
         nodes.active = photo  # Workbench (menu preview) draws the active image: the photo
 
 
-def preview_road():
-    """.blend / preview only: road_macro (UV) x the asphalt tile (8 m, world position) + the tile's normals."""
-    mat = materials.get("road")
+def preview_road(name):
+    """.blend / preview only: road_macro / yard (UV) x the asphalt tile (8 m, world position) + the tile's normals."""
+    mat = materials.get(name)
     if not (ROAD_MACRO and mat and road_tile):
         return
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
@@ -351,6 +359,8 @@ def material(name):
                 photo_mask(name, img)
         elif name == "road" and ROAD_MACRO:  # FBX: the brightness map; the tile is its detail (ksMultilayer)
             img, road_tile[:] = road_macro()
+        elif name == "yard":
+            img = yard_macro()
         elif name in ALPHA_TEXTURES:  # RGBA (ksPerPixelAT): written as is, loaded back for the preview
             path = os.path.join(texdir, name + ".png")
             textures.write_png(path, ALPHA_TEXTURES[name]())
@@ -464,7 +474,8 @@ bpy.ops.export_scene.fbx(
 print(f"exported {len(data['objects'])} meshes, {len(data['empties'])} empties -> {out}")
 if details:  # the .blend (and the menu preview) show the photo with its detail, as ksMultilayer should in AC
     preview_details(details)
-preview_road()
+preview_road("road")
+preview_road("yard")
 bpy.ops.wm.save_as_mainfile(filepath=os.path.splitext(os.path.abspath(out))[0] + ".blend")
 
 preview = sys.argv[sys.argv.index("--") + 1:][2:3]

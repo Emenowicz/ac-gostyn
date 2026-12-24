@@ -262,7 +262,10 @@ są śródziemnomorskie i rzadkie. Render trwa ok. minuty, wynik leży w `build/
 nowa dopiero po zmianie `tree_bake.py` lub modeli. Korony z liśćmi wykryte na zdjęciu po kolorze i fakturze, drzewa bez liści na zdjęciu z kwietnia (szpaler przy
 drodze na wschodzie, skarpa na południu) i iglaki przy zachodnim parkingu rozstawione ręcznie – do poprawiania w pliku.
 Płyta z `extra_asphalt` może być dowolnym wielokątem bez samoprzecięć; z `"surface": "pit"` trafia do `1PIT` (aleja
-serwisowa w AC, `IS_PITLANE`: padok z wjazdem od zachodu i wyjazdem na wschodzie). `"pits"`: `{"paint": <siatka z "paint">,
+serwisowa w AC, `IS_PITLANE`: padok z wjazdem od zachodu i wyjazdem na wschodzie), a z `"surface": "yard"` do `2PIT`:
+duży plac (parking) wycięty z siatki terenu, z czystym asfaltem zamiast zdjęcia z jego cieniami i autami. Linia w `"paint"`
+może mieć `"dash": [kreska, przerwa]` w metrach (miasteczko ruchu drogowego na parkingu, `town_*`). `"hoses"`:
+pomarańczowe węże leżące na asfalcie przy torze dla dzieci (gładka krzywa przez punkty, bez kolizji). `"pits"`: `{"paint": <siatka z "paint">,
 "exit": [x, y]}` – stanowiska `AC_PIT_*` na środkach namalowanych pól padoku, kolejno od najbliższego
 wyjazdu, ustawione wzdłuż rzędów przodem do wyjazdu (bez `pits` stoją na polach startowych).
 `"fences"`: ogrodzenia z siatki ze słupkami (kolizja w `1WALL`): cały tor – siatka 2 m (`perimeter`): na północy na
@@ -271,8 +274,8 @@ skarpie nad nawrotem (słupki widać na zdjęciu 5 cm), na zachodzie grzbietem s
 pierwszym zakręcie prostopadle od drogi, od słupka bramy, narożnik za trybunami i padok, ogrodzony ze wszystkich
 stron (od minitoru i od wschodu słupki widać na zdjęciu 5 cm, od zachodu i południa wzdłuż band), z przerwą na wjazd
 (południowy zachód) i wyjazd (południowy wschód). `"tyre_groups"`: luźne opony, jeden słupek na punkt (`tyres` – kolor,
-`height`) z kolizją (pojedyncza leżąca opona, poniżej 0,3 m, bez); `minitrack` to czarne opony minitoru dla gokartów na północ od padoku, wykryte pojedynczo na
-zdjęciu 5 cm (czerwone gumowe pasy minitoru zostają na zdjęciu terenu). Pola startowe `AC_START_*` stoją na punktach z `grid`
+`height`) z kolizją (pojedyncza leżąca opona, poniżej 0,3 m, bez); `minitrack` to czarne opony minitoru dla gokartów na północ od padoku, odrysowane ręcznie po jednej na
+zdjęciu 5 cm (bez cieni, czerwone węże to `hoses`). Pola startowe `AC_START_*` stoją na punktach z `grid`
 (kolejno od linii mety); gdy `grid_slots` w `track.json` jest większe, kolejne pola przedłużają obie kolumny o zmierzony
 rozstaw rzędów. Bandy rysowane są jako słupki opon (`TYRES_*`, co 0,6 m, opony po ok. 0,2 m), a zderzenia liczy
 niewidoczna bryła `1WALL`. Każda opona to osobny pierścień o profilu leżącej opony samochodowej (`TYRE_SIDE`: bieżnik
