@@ -3,7 +3,8 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Generator for an Assetto Corsa track mod of Kartodrom Gostyń (a real 800 m kart track). Geometry is computed from
-measured data (GUGiK orthophoto + terrain model, OpenStreetMap), never hand-modelled. `README.md` is the user-facing
+measured data (GUGiK orthophoto + terrain model, OpenStreetMap), never hand-modelled (only single buildings may be
+Blender models, `assets/`). `README.md` is the user-facing
 manual, in Polish; keep it in Polish when updating it. It documents every `features.json` key in detail; read it
 before adding or changing a feature type.
 
@@ -60,6 +61,10 @@ data/*.csv, *.json -> trackgen.py -> build/mesh.json -> blender_build.py (in Ble
   ksEditor now).
 - `textures.py`: procedural, seamless textures + normal maps (numpy, fixed seeds, deterministic). Texel sizes are
   tied to the UV scales in `trackgen` (`UV_M` = 4 m, `ROAD_UV_M` = 8 m); atlas layouts too (`TYRE_V`, `TREE_VIEWS`).
+- `assets/<name>.blend` + `model_bake.py`: hand-made buildings (`"model"` on a `buildings` entry). `build.load_models` bakes
+  each into one mesh + texture (cached on the file's hash), `trackgen._place_model` puts it on the footprint's
+  `sign_edge` as `BLDG_MODEL_<NAME>`. The .blend is the source: edit it, never generate over it. The track, terrain and
+  physics stay computed.
 - `tree_bake.py`: runs inside Blender (from `blender_build.py`): renders the downloaded tree models with Cycles into
   the tree atlas, cached as `build/cache/tree_atlas.png` (keyed on the file and the models). `mesh.json` carries the
   model paths (`tree_models`) and `cache`.

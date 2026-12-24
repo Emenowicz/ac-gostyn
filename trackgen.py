@@ -1050,6 +1050,20 @@ def _building(spec, ground):
     return out, fp + [fp[0]]
 
 
+def _place_model(model, spec, ground):
+    """A baked model (model_bake.py) as a part: its origin in the middle of the footprint's `sign_edge` on the ground
+    there (or at `base_at`), its x along that wall to the right as seen from outside, its y into the building."""
+    fp, k = [tuple(p) for p in spec["footprint"]], spec["sign_edge"]
+    a, b = fp[k], fp[(k + 1) % len(fp)]
+    if sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(fp, fp[1:] + fp[:1])) < 0:
+        a, b = b, a  # counter-clockwise: from outside a is on the left
+    d = math.dist(a, b)
+    ux, uy, ox, oy = (b[0] - a[0]) / d, (b[1] - a[1]) / d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+    z0 = ground(*spec.get("base_at", (ox, oy)))
+    return ([(ox + x * ux - y * uy, oy + x * uy + y * ux, z0 + z) for x, y, z in model["verts"]],
+            [list(f) for f in model["faces"]], [tuple(uv) for uv in model["uvs"]])
+
+
 AWNING_TILE_M = (1.44, 1.2)  # textures.pantile
 CONE_M = (0.16, 0.025, 0.7, 0.36)  # traffic cone: radius at the foot and the top, height, side of its base plate
 
@@ -1401,10 +1415,12 @@ def _split(o, keep):
     return parts
 
 
-def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, surroundings=None, photo_far=None):
+def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, surroundings=None, photo_far=None,
+          models=None):
     """photo / photo_near: ortho.json / ortho_near.json extents (local metres) - the terrain photo and an optional
     sharper one of the track area, draped on the grass and terrain faces wholly inside it. surroundings: the
-    data/surroundings.json land round the terrain (_surroundings), photo_far: ortho_far.json, its photo."""
+    data/surroundings.json land round the terrain (_surroundings), photo_far: ortho_far.json, its photo. models:
+    {name: baked mesh} of assets/*.blend (build.load_models) for the buildings with a "model"."""
     samples, length = resample(pts, cfg["sample_step_m"])
     n = len(samples)
     ds = length / n
@@ -1630,6 +1646,10 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     blds = {}
     for b in feats.get("buildings", []):  # buildings: one object per material (BLDG_<material>), collision in 1WALL
         parts, outline = _building(b, ground_z)
+        model = (models or {}).get(b.get("model"))
+        if model:  # modelled by hand in Blender: takes the place of the walls and roof built here
+            objects.append(_merge(f"BLDG_MODEL_{b['model'].upper()}", f"model_{b['model']}", [_place_model(model, b, ground_z)]))
+            parts = {}
         for mat, ps in parts.items():
             blds.setdefault(mat, []).extend(ps)
         walls += _barrier(outline, ground_z, b["height"], 0.3)

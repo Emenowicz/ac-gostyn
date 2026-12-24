@@ -383,6 +383,11 @@ assert max(v[2] for v in upper) == 6.0 and min(v[2] for v in upper) == max(v[2] 
 assert all(abs(v[2] - (6.0 - v[0] / 4)) < 1e-9 for v in parts["roof"][0][0]), "falls to the back"
 assert all(abs(uv[1] - v[2] / 6.0) < 1e-9 for p in parts["booth_sign"] for v, uv in zip(p[0], p[2]))
 assert min(v[0] for v in parts["awning"][0][0]) == -0.4, "the mansard hangs out of the sign wall"
+# a hand-made model: origin in the middle of the sign wall on the ground, x to the right seen from outside, y inwards
+for fp, k in (([[0, 0], [0, 4], [4, 4], [4, 0]], 0), ([[0, 4], [0, 0], [4, 0], [4, 4]], 0)):  # west wall, CW and CCW
+    v, f, uv = trackgen._place_model({"verts": [[0, 0, 0], [1, 0, 0], [0, 2, 3]], "faces": [[0, 1, 2]], "uvs": [[0, 0]] * 3},
+                                     {"footprint": fp, "sign_edge": k}, lambda x, y: 7.0)
+    assert [tuple(round(c, 9) for c in p) for p in v] == [(0, 2, 7), (0, 1, 7), (2, 2, 10)], v
 # landmarks: faces outwards, heights over the ground; a tower keeps its battlements
 sq = [[0, 0], [10, 0], [10, 10], [0, 10]]
 lm = trackgen._landmarks([{"kind": "tower", "footprint": sq, "height": 40, "material": "church_tower", "merlons": 5},

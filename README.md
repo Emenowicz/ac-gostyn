@@ -239,7 +239,12 @@ sponsorów), drzwi na północ od banera umowne; `booth` – wieża sędziowska 
 autora; `garage` – grafitowy garaż z dwiema bramami od wschodu; `shed` – blacha z bramą roletową. Dodatkowe klucze
 wieży: `base_at` – punkt, od którego liczy się wysokość (próg drzwi u stóp skarpy), `roof_drop` – spadek dachu do tyłu,
 `overhang` – cofnięty parter (`height`, `inset`), `awning` – okap (tu: czarna blachodachówka nad oknami),
-`floodlights` – lampy LED na dachu. `"boards"`: tablica wyników na dwóch słupach za ostatnimi oponami po lewej na
+`floodlights` – lampy LED na dachu.
+`"model": "<nazwa>"` (przy `sign_edge`) zastępuje ściany i dach modelem z `assets/<nazwa>.blend`, który można poprawiać
+ręcznie w Blenderze; tak zrobiona jest wieża sędziowska (`race_control`). Osie modelu: metry, z w górę, początek na ziemi
+pośrodku frontu, x w prawo patrząc na front, y w głąb budynku. Materiały dowolne: `model_bake.py` łączy widoczne obiekty
+i wypala kolor z cieniami zakamarków oraz relief do jednej tekstury 2048 px (ok. 20 s, tylko po zmianie pliku;
+wynik w `build/cache/models/`). Bez Blendera zostaje bryła z obrysu; kolizja zawsze idzie z obrysu. `"boards"`: tablica wyników na dwóch słupach za ostatnimi oponami po lewej na
 prostej startowej. `"lamps"`: `[x, y, wysokość]` – latarnie (klosze widać na ortofotomapie). `"stairs"`: schody
 z czerwono-żółtą barierką po obu stronach (padok–trybuny, po obu bokach wieży); `"open": true` – stalowe, ażurowe (do
 drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` bez kolizji. `"road_text"`: napis

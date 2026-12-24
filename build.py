@@ -1032,6 +1032,35 @@ def fit_centreline(cfg, force):
     print(f"wrote {CENTERLINE}: {n} points")
 
 
+def load_models(feats):
+    """{name: baked mesh} of the hand-made models named by the buildings' "model" (assets/<name>.blend), baked by
+    model_bake.py in Blender into build/cache/models/ - again only when the .blend or the script has changed. Without
+    Blender (or the file) the building keeps the plain walls trackgen builds from its footprint."""
+    import hashlib
+    out, script = {}, os.path.join(ROOT, "model_bake.py")
+    for name in sorted({b["model"] for b in (feats or {}).get("buildings", []) if b.get("model")}):
+        blend, path = os.path.join(ROOT, "assets", name + ".blend"), os.path.join(CACHE, "models", name + ".json")
+        if not os.path.exists(blend):
+            sys.exit(f"features.json: model {name} - there is no {os.path.relpath(blend, ROOT)}")
+        digest = hashlib.sha256()
+        for part in (blend, script):
+            with open(part, "rb") as f:
+                digest.update(f.read())
+        key, stamp = digest.hexdigest(), os.path.splitext(path)[0] + ".key"
+        if not (os.path.exists(path) and os.path.exists(stamp) and open(stamp).read() == key):
+            exe = find_blender()
+            if not exe:
+                print(f"WARN  model {name} not baked (no Blender) - its plain version is used")
+                continue
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            subprocess.run([exe, "-b", blend, "--python-exit-code", "1", "-P", script, "--", path], check=True)
+            with open(stamp, "w") as f:
+                f.write(key)
+        with open(path) as f:
+            out[name] = json.load(f)
+    return out
+
+
 def generate(cfg):
     _, pts = trackgen.load(TRACK_JSON, CENTERLINE)
     photo, near, far = (json.load(open(os.path.join(CACHE, n + ".json"))) if os.path.exists(os.path.join(CACHE, n + ".json"))
@@ -1040,8 +1069,10 @@ def generate(cfg):
     if os.path.exists(SURROUNDINGS):
         with open(SURROUNDINGS, encoding="utf-8") as f:
             sur = json.load(f)
-    geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), trackgen.load_features(FEATURES), photo,
-                         near if photo else None, sur if photo else None, far if photo else None)
+    feats = trackgen.load_features(FEATURES)
+    models = load_models(feats)
+    geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), feats, photo,
+                         near if photo else None, sur if photo else None, far if photo else None, models)
     errors, warnings = trackgen.validate(cfg, pts, geo)
     for w in warnings:
         print("WARN ", w)
@@ -1053,7 +1084,8 @@ def generate(cfg):
                    "photo": os.path.join(CACHE, "ortho.bmp") if photo else None,
                    "photo_near": os.path.join(CACHE, "ortho_near.bmp") if photo and near else None,
                    "photo_far": os.path.join(CACHE, "ortho_far.bmp") if photo and far and sur else None,
-                   "tree_models": tree_model_paths(), "cache": CACHE}, f)
+                   "tree_models": tree_model_paths(), "cache": CACHE,
+                   "models": {f"model_{n}": os.path.join(CACHE, "models", n) for n in models}}, f)
     write_preview(geo, os.path.join(BUILD, "preview.svg"))
     if os.path.exists(os.path.join(CACHE, "ortho.json")):
         write_ortho_overlay(geo, pts, os.path.join(BUILD, "ortho_overlay.svg"))
@@ -1318,11 +1350,15 @@ def write_cameras(geo, track):
     print(f"cameras -> {len(secs)}")
 
 
-def blender_exe():
+def find_blender():
     for exe in (os.environ.get("BLENDER"), shutil.which("blender"), "/Applications/Blender.app/Contents/MacOS/Blender"):
         if exe and os.path.exists(exe):
             return exe
-    sys.exit("Blender not found - set BLENDER=/path/to/blender")
+    return None
+
+
+def blender_exe():
+    return find_blender() or sys.exit("Blender not found - set BLENDER=/path/to/blender")
 
 
 def export_fbx(cfg):

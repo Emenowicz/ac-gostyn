@@ -1,0 +1,121 @@
+"""Runs inside Blender: a hand-made model (assets/<name>.blend) -> one mesh with one baked texture, for trackgen.
+
+    blender -b assets/<name>.blend --python-exit-code 1 -P model_bake.py -- <out.json> [texture px]
+
+Every mesh visible in renders is taken with its modifiers, joined, triangulated and unwrapped anew; its materials
+(any nodes, image textures too) are baked into <out>.png - colour x ambient occlusion - and their relief into
+<out>_nm.png. So a model may use whatever materials it likes; AC gets one draw call. The .blend itself isn't changed.
+
+Model axes: metres, z up, the origin on the ground in the middle of the front wall, x to the right as seen from the
+front, y into the building (trackgen places it on the footprint's `sign_edge`). Called by build.load_models (cached).
+"""
+import json
+import os
+import sys
+
+import bpy
+import numpy as np
+
+AO_DISTANCE, AO_FLOOR, AO_SAMPLES, MARGIN_PX = 1.2, 0.35, 48, 12  # metres; how dark the deepest corner gets
+
+
+def joined():
+    """All rendered meshes as one new object, modifiers applied, in world space."""
+    deps, parts = bpy.context.evaluated_depsgraph_get(), []
+    for ob in [o for o in bpy.context.scene.objects if o.type in ("MESH", "CURVE", "FONT") and not o.hide_render]:
+        me = bpy.data.meshes.new_from_object(ob.evaluated_get(deps), preserve_all_data_layers=True, depsgraph=deps)
+        if not me.polygons:
+            continue
+        me.transform(ob.matrix_world)
+        if ob.matrix_world.determinant() < 0:
+            me.flip_normals()
+        parts.append(bpy.data.objects.new("bake", me))
+    assert parts, "no meshes in the model"
+    for ob in list(bpy.context.scene.objects):
+        ob.hide_render = True
+        ob.select_set(False)
+    for p in parts:
+        bpy.context.scene.collection.objects.link(p)
+        p.select_set(True)
+    bpy.context.view_layer.objects.active = parts[0]
+    bpy.ops.object.join()
+    return bpy.context.view_layer.objects.active
+
+
+def bake(ob, kind, size, colorspace, samples, **kw):
+    """One bake pass of ob into a new image -> (h, w, 3) array, row 0 = bottom."""
+    img = bpy.data.images.new("bake_" + kind, size, size)
+    img.colorspace_settings.name = colorspace
+    for slot in ob.material_slots:
+        nodes = slot.material.node_tree.nodes
+        node = nodes.get("bake_target") or nodes.new("ShaderNodeTexImage")
+        node.name, node.image = "bake_target", img
+        nodes.active = node
+    bpy.context.scene.cycles.samples = samples
+    bpy.ops.object.bake(type=kind, margin=MARGIN_PX, margin_type="EXTEND", use_clear=True, **kw)
+    px = np.empty(size * size * 4, np.float32)
+    img.pixels.foreach_get(px)
+    return px.reshape(size, size, 4)[..., :3]
+
+
+def main(out, size=2048):
+    scene = bpy.context.scene
+    ob = joined()
+    me = ob.data
+    if not me.materials:
+        me.materials.append(bpy.data.materials.new("plain"))
+    for m in me.materials:
+        if not m.node_tree:
+            m.use_nodes = True
+    layer = me.uv_layers.new(name="bake")
+    me.uv_layers.active = layer  # baked into; the models' own image textures keep the render layer
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.quads_convert_to_tris()
+    bpy.ops.uv.smart_project(angle_limit=1.15, island_margin=0.002, area_weight=0.0)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    if scene.world is None:
+        scene.world = bpy.data.worlds.new("w")
+    scene.world.light_settings.distance = AO_DISTANCE
+    colour = bake(ob, "DIFFUSE", size, "sRGB", 4, pass_filter={"COLOR"})
+    relief = bake(ob, "NORMAL", size, "Non-Color", 4)
+    bpy.ops.mesh.primitive_plane_add(size=30, location=(0, 0, 0))  # the ground darkens the foot of the walls
+    ground = bpy.context.active_object
+    ground.hide_render = False
+    ground.select_set(False)
+    ob.select_set(True)
+    bpy.context.view_layer.objects.active = ob
+    ao = bake(ob, "AO", size, "Non-Color", AO_SAMPLES)[..., :1]
+    base = os.path.splitext(out)[0]
+    for path, px, space in ((base + ".png", colour * (AO_FLOOR + (1 - AO_FLOOR) * ao), "sRGB"), (base + "_nm.png", relief, "Non-Color")):
+        img = bpy.data.images.new(os.path.basename(path), size, size)
+        img.colorspace_settings.name = space
+        img.pixels.foreach_set(np.dstack((px, np.ones((size, size)))).astype(np.float32).ravel())
+        img.filepath_raw, img.file_format = path, "PNG"
+        img.save()
+    uv = me.uv_layers["bake"].data
+    index, verts, uvs, faces = {}, [], [], []
+    me.calc_loop_triangles()
+    for tri in me.loop_triangles:
+        if tri.area < 1e-8:
+            continue
+        face = []
+        for li in tri.loops:
+            vi, (u, v) = me.loops[li].vertex_index, uv[li].uv
+            key = (vi, round(u, 5), round(v, 5))
+            if key not in index:
+                index[key] = len(verts)
+                verts.append([round(c, 4) for c in me.vertices[vi].co])
+                uvs.append([key[1], key[2]])
+            face.append(index[key])
+        faces.append(face)
+    with open(out, "w") as f:
+        json.dump({"verts": verts, "faces": faces, "uvs": uvs}, f)
+    print(f"model -> {out}: {len(verts)} vertices, {len(faces)} triangles, {size} px")
+
+
+if __name__ == "__main__":
+    args = sys.argv[sys.argv.index("--") + 1:]
+    main(os.path.abspath(args[0]), *(int(a) for a in args[1:2]))

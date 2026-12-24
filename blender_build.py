@@ -6,6 +6,7 @@ blender -b --factory-startup -P blender_build.py -- build/mesh.json build/fbx/tr
 import json
 import math
 import os
+import shutil
 import sys
 
 import bpy
@@ -178,6 +179,7 @@ LIGHT_LEVEL = {"paint_white": 0.25, "chequer": 0.25, "tent": 0.24, "paint_mint":
                "garage": 0.3, "garage_sign": 0.3, "silo": 0.27, "church_tower": 0.3, "church_wall": 0.3, "cone": 0.27,
                "banner": 0.27, "far_hall": 0.27, "concrete": 0.3, "kerb_concrete": 0.3, "fence": 0.3, "railing": 0.3, "tyre_yellow": 0.27,
                **{f"far_wall_{k}": 0.2 for k in range(len(textures.FAR_WALL_PLASTERS))}}
+MODEL_LIGHT = 0.28  # hand-made models (assets/*.blend): as the bright facades above
 FLAT_GROUND = ("ROAD", "GRASS", "LINES_", "KERB", "APRON", "PIT", "FAR_GROUND")  # lying on the ground: no shadows
 
 
@@ -200,6 +202,8 @@ def ks_persistence(details):
     for name in sorted(materials):
         spec, exp = SHINE.get(name, (0.0, 10))
         vals = {"ksSpecular": spec, "ksSpecularEXP": exp}
+        if name in data.get("models", {}):
+            vals["ksAmbient"] = vals["ksDiffuse"] = MODEL_LIGHT
         if name in LIGHT_LEVEL:
             vals["ksAmbient"] = vals["ksDiffuse"] = LIGHT_LEVEL[name]
         if name in PHOTOS and details:
@@ -351,6 +355,11 @@ def material(name):
             path = os.path.join(texdir, name + ".png")
             textures.write_png(path, ALPHA_TEXTURES[name]())
             img = bpy.data.images.load(path)
+        elif name in data.get("models", {}):  # a hand-made model's baked texture and relief (model_bake.py)
+            for suffix in ("", "_nm"):
+                shutil.copyfile(data["models"][name] + suffix + ".png", os.path.join(texdir, name + suffix + ".png"))
+            img, normal = (bpy.data.images.load(os.path.join(texdir, name + suffix + ".png")) for suffix in ("", "_nm"))
+            normal.colorspace_settings.name = "Non-Color"
         elif name in textures.SURFACES:  # procedural texture + normal map (shader ksPerPixelNM in ksEditor)
             make, strength = textures.SURFACES[name]
             albedo, height = make()
