@@ -1040,7 +1040,8 @@ def generate(cfg):
     if os.path.exists(SURROUNDINGS):
         with open(SURROUNDINGS, encoding="utf-8") as f:
             sur = json.load(f)
-    geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), trackgen.load_features(FEATURES), photo,
+    feats = trackgen.load_features(FEATURES)
+    geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), feats, photo,
                          near if photo else None, sur if photo else None, far if photo else None)
     errors, warnings = trackgen.validate(cfg, pts, geo)
     for w in warnings:
@@ -1053,6 +1054,8 @@ def generate(cfg):
                    "photo": os.path.join(CACHE, "ortho.bmp") if photo else None,
                    "photo_near": os.path.join(CACHE, "ortho_near.bmp") if photo and near else None,
                    "photo_far": os.path.join(CACHE, "ortho_far.bmp") if photo and far and sur else None,
+                   "photo_shadows": [[[a * x + b * y + c for a, b, c in near["uv"]] for x, y in s["points"]]
+                                     for s in feats.get("photo_shadows", [])] if photo and near and feats else [],
                    "tree_models": tree_model_paths(), "cache": CACHE}, f)
     write_preview(geo, os.path.join(BUILD, "preview.svg"))
     if os.path.exists(os.path.join(CACHE, "ortho.json")):

@@ -260,13 +260,15 @@ def ortho_mask(rgb, blur_px=2):
     return np.dstack((grass, 1 - grass, z, z))
 
 
-def asphalt_macro(rgb, ref_px=None, radius_px=4, clip=(0.9, 1.2)):
+def asphalt_macro(rgb, ref_px=None, radius_px=4, clip=(0.9, 1.2), shadows=None, track=None):
     """Brightness map of the asphalt on an orthophoto (h, w, 3, 0..1) -> (h, w) multiplier around 1: the rubbered
     racing line, darker and lighter sections (clipped at -10 %: deeper is tree shadow, which AC draws itself).
     Only plain asphalt counts (grey, neither white paint - nor the 2 px of blur around
     it - nor dark tyres or shadows, no grass or kerb colour); the gaps are filled from the asphalt
     around (normalised box blur, which also smooths away the pixel noise). 1 = the median of the pixels ref_px
-    ((rows, cols): the track's own asphalt; default all of it), clipped."""
+    ((rows, cols): the track's own asphalt; default all of it), clipped. shadows: (h, w) mask of the places where trees
+    shade the asphalt on the photo - there anything darker than 0.93 takes the brightness of the sunny asphalt around, looked for
+    in the mask track (h, w) only (default everywhere)."""
     lum = rgb.mean(axis=2)
     sat = rgb.max(axis=2) - rgb.min(axis=2)
     near_paint = _box_blur((lum > 0.62).astype(float), 2) > 0
@@ -277,7 +279,22 @@ def asphalt_macro(rgb, ref_px=None, radius_px=4, clip=(0.9, 1.2)):
     ratio = np.where(den > 0.05, num / np.maximum(den, 1e-6), np.nan)
     ref = ratio[ref_px] if ref_px is not None else ratio
     ref = np.nanmedian(ref) if np.isfinite(ref).any() else 1.0
-    return np.clip(np.nan_to_num(ratio / ref, nan=1.0), *clip)
+    ratio = ratio / ref
+    if shadows is not None and shadows.any():
+        known = np.isfinite(ratio) & (True if track is None else track)
+        ratio = np.nan_to_num(ratio, nan=1.0)
+        dark = _box_blur((shadows & known & (ratio < 0.93)).astype(float), 3 * radius_px) > 1e-6
+        sunny = (known & ~dark).astype(float)
+        fill = np.ones_like(sunny)
+        for r in (48 * radius_px, 24 * radius_px, 12 * radius_px, 6 * radius_px):  # the nearest sunny asphalt wins
+            num, den = ratio * sunny, sunny
+            for _ in range(2):
+                num, den = _box_blur(num, r), _box_blur(den, r)
+            near = np.clip(den / 0.15, 0, 1)
+            fill = fill * (1 - near) + num / np.maximum(den, 1e-6) * near
+        soft = _box_blur(dark.astype(float), 2 * radius_px)
+        ratio = np.where(dark, fill, ratio) * (1 - soft) + fill * soft
+    return np.clip(np.nan_to_num(ratio, nan=1.0), *clip)
 
 
 TREE_KINDS = [  # (leaf colour, crown centre height, crown half-width, half-height) as fractions of the sprite

@@ -242,7 +242,8 @@ wieży: `base_at` – punkt, od którego liczy się wysokość (próg drzwi u st
 `floodlights` – lampy LED na dachu. `"boards"`: tablica wyników na dwóch słupach za ostatnimi oponami po lewej na
 prostej startowej. `"lamps"`: `[x, y, wysokość]` – latarnie (klosze widać na ortofotomapie). `"stairs"`: schody
 z czerwono-żółtą barierką po obu stronach (padok–trybuny, po obu bokach wieży); `"open": true` – stalowe, ażurowe (do
-drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` bez kolizji. `"road_text"`: napis
+drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` bez kolizji. `"photo_shadows"`: obrysy miejsc, gdzie na zdjęciu
+na asfalt toru pada cień drzew – mapa jasności `road_macro` bierze tam jasność asfaltu obok (cienie rysuje gra). `"road_text"`: napis
 „KARTODROM GOSTYŃ” na lewym pasie za linią startu (`LINES_TEXT`, materiał `road_text`); na zdjęciu lotniczym z kwietnia
 2026 jeszcze go nie ma, położenie (ok. ±1 m) ze zdjęcia z września 2026.
 `"landmarks"`: to, co widać na horyzoncie (`FAR_MARK_*`): wieża i nawa kościoła św. Małgorzaty (`tower`, `gable`; obrys z OSM,
