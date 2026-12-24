@@ -295,16 +295,16 @@ else:
     road_px[18:21, :] = 0.95  # a white line across
     road_px[5:8, 5:8] = (0.6, 0.1, 0.1)  # a red tyre
     r = textures.asphalt_macro(road_px, ref_px=(np.arange(40).repeat(10), np.tile(np.arange(10), 40)))
-    assert abs(r[10, 5] - 1) < 0.01 and abs(r[30, 35] - 1.1) < 0.01, (r[10, 5], r[30, 35])
+    assert abs(r[10, 5] - 1) < 0.01 and abs(r[30, 35] - 1 - 0.1 * textures.MACRO_GAIN) < 0.01, (r[10, 5], r[30, 35])
     assert abs(r[19, 5] - 1) < 0.02 and abs(r[6, 6] - 1) < 0.02, "paint and tyres filled from the asphalt around"
-    assert r.min() >= 0.9 and r.max() <= 1.2
+    assert r.min() >= 0.82 and r.max() <= 1.3
     shaded = np.full((240, 60, 3), 0.40)
     shaded[40:70, :] = 0.26  # a tree's shadow across
     shaded[200:, :] = 0.34  # genuinely darker asphalt, outside the marked place
     here = np.zeros((240, 60), bool)
     here[30:80] = True
     r = textures.asphalt_macro(shaded, shadows=here)
-    assert np.abs(r[20:90] - 1).max() < 0.02 and abs(r[220, 30] - 0.9) < 1e-9, "shadow filled only where marked"
+    assert np.abs(r[20:90] - 1).max() < 0.02 and abs(r[220, 30] - 0.82) < 1e-9, "shadow filled only where marked"
 
 # ground height: exact track height on the asphalt even with a higher straight 8 m away (markings sit on it), smooth
 # in between (plates across an old shortcut don't step where the nearest straight switches)
