@@ -252,21 +252,27 @@ wieży: `base_at` – punkt, od którego liczy się wysokość (próg drzwi u st
 prostej startowej. `"lamps"`: `[x, y, wysokość]` – latarnie (klosze widać na ortofotomapie). `"stairs"`: schody
 z czerwono-żółtą barierką po obu stronach (padok–trybuny, po obu bokach wieży); `"open": true` – stalowe, ażurowe (do
 drzwi wieży; ich dokładny przebieg jest przybliżony). `"cones"`: pachołki `[x, y]` (0,5 m) bez kolizji, na tarce albo na trawie; przy wierzchołkach stoją tam,
-gdzie ortofotomapa z 2026 r. pokazuje ich cienie, obok pojedynczych opon (`tyre_groups` `apex_*` z `"on_kerb": true`). `"photo_shadows"`: obrysy miejsc, gdzie na zdjęciu
+gdzie ortofotomapa z 2026 r. pokazuje ich cienie, obok pojedynczych opon (`tyre_groups` `apex_*` z `"on_kerb": true`). `"photo_clean"`: plamy
+na zdjęciu terenu (opony i klosze latarni, które mają własne modele) zaklejane trawą z miejsca przesuniętego o `from` metrów. `"photo_shadows"`: obrysy miejsc, gdzie na zdjęciu
 na asfalt toru pada cień drzew – mapa jasności `road_macro` bierze tam jasność asfaltu obok (cienie rysuje gra). `"road_text"`: napis
 „KARTODROM GOSTYŃ” na lewym pasie za linią startu (`LINES_TEXT`, materiał `road_text`); na zdjęciu lotniczym z kwietnia
 2026 jeszcze go nie ma, położenie (ok. ±1 m) ze zdjęcia z września 2026.
 `"landmarks"`: to, co widać na horyzoncie (`FAR_MARK_*`): wieża i nawa kościoła św. Małgorzaty (`tower`, `gable`; obrys z OSM,
 wysokości 41 / 24 m z modelu powierzchni), schody (`steps`) i pomnik z krzyżem (`monument`) na górce za padokiem,
-kopuła silosu 700 m na północ (`silo`). `fetch-buildings` pomija budynek, na którym stoi taki obiekt.
+kopuła silosu 700 m na północ (`silo`), na górce latarnie (`lamp_posts`), maszt (`mast`) i słupki z łańcuchem dookoła szczytu
+(`chain`; `gaps` – przerwy w stopniach od wschodu) – miejsca przybliżone, ze zdjęć z toru. `fetch-buildings` pomija budynek, na którym stoi taki obiekt.
 `"trees"`: `[x, y, promień korony, wysokość]` – drzewa 3D (`TREES`, bez fizyki): po cztery skrzyżowane pionowe
-płaszczyzny z teksturą z przezroczystością (`ksPerPixelAT`), oświetlone jak grunt. Atlas `tree.png`: cztery rodzaje
-obok siebie (trzy liściaste, wybierane po położeniu, i iglak – piąta liczba `3`), każdy w dwóch widokach (drugi obrócony
+płaszczyzny z teksturą z przezroczystością (`ksPerPixelAT`), oświetlone jak grunt. Atlas `tree.png`: osiem rodzajów
+obok siebie (0 klon, 1 dąb, 2 wierzba, 3 iglak, 4 brzoza, 5 jesion, 6 ciemny grab do ziemi, 7 krzew), dobieranych do proporcji
+drzewa (`trackgen.tree_kind`), żeby sprite nie był rozciągany; piąta liczba w wierszu wymusza rodzaj (iglak tylko tak). Każdy w dwóch widokach (drugi obrócony
 o 90°), sąsiednie płaszczyzny pokazują różne widoki. Renderuje go `tree_bake.py` w Blenderze (Cycles) z modeli CC0 Poly
-Haven pobranych przez `fetch-trees` (`build.py: TREE_MODELS`); korony liściastych zagęszczone kopiami liści, bo modele
-są śródziemnomorskie i rzadkie. Render trwa ok. minuty, wynik leży w `build/cache/tree_atlas.png` i jest liczony od
+Haven pobranych przez `fetch-trees` (`build.py: TREE_MODELS`); drzewa liściaste są składane z pnia, gałęzi i kęp (całych koron
+modeli) w obrysie danego gatunku (`tree_bake.KINDS`), bo modele są śródziemnomorskie i rzadkie. Render trwa ok. minuty, wynik leży w `build/cache/tree_atlas.png` i jest liczony od
 nowa dopiero po zmianie `tree_bake.py` lub modeli. Korony z liśćmi wykryte na zdjęciu po kolorze i fakturze, drzewa bez liści na zdjęciu z kwietnia (szpaler przy
 drodze na wschodzie, skarpa na południu) i iglaki przy zachodnim parkingu rozstawione ręcznie – do poprawiania w pliku.
+`"far_trees"`: jak `trees`, ale poza zdjęciem terenu (`FAR_TREES`): ciemne drzewa u stóp górki, wielkość ze zdjęć z toru;
+zastępują drzewa z `surroundings.json` w promieniu 2,5 m. Za krańcem okolicy (700 m) `trackgen._horizon` dokłada zmyślone pola
+(`FAR_FIELDS`) i pasy lasu (`FAR_WOODS`) do ok. 2,8 km, żeby świat nie kończył się krawędzią.
 Płyta z `extra_asphalt` może być dowolnym wielokątem bez samoprzecięć; z `"surface": "pit"` trafia do `1PIT` (aleja
 serwisowa w AC, `IS_PITLANE`: padok z wjazdem od zachodu i wyjazdem na wschodzie), a z `"surface": "yard"` do `2PIT`:
 duży plac (parking) wycięty z siatki terenu, z czystym asfaltem zamiast zdjęcia z jego cieniami i autami. Linia w `"paint"`

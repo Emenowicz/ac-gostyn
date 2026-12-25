@@ -18,12 +18,12 @@ with open(src) as f:
 # Road, concrete, kerbs and lines get procedural textures + normal maps (textures.py). What is left here is flat:
 COLORS = {"grass": (0.18, 0.40, 0.12), "ground": (0.22, 0.36, 0.15)}
 INVISIBLE = {"collider"}  # fully transparent (alpha 0): collision-only objects, shader ksPerPixelAT in ksEditor
-ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "fence": lambda: textures.fence_mesh(),
+ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "treeline": lambda: treeline(), "fence": lambda: textures.fence_mesh(),
                   "fence_wire": lambda: textures.fence_wire(), "road_text": lambda: textures.road_text(),
                   "brake_text": lambda: textures.brake_text(), "crack": lambda: textures.crack(), "paint_worn": lambda: textures.paint_worn(),
                   "long_grass": lambda: textures.long_grass()}  # cut out (alpha test)
 PHOTOS = ("ortho", "ortho_near")  # orthophotos: + mask and detail textures (ksMultilayer in ksEditor)
-MATTE = set(PHOTOS) | {"grass", "ground", "ortho_far"}
+MATTE = set(PHOTOS) | {"grass", "ground", "ortho_far", "far_fields"}
 # the wide photo round the terrain (surroundings: distant ground and roofs) - far away, so no mask or detail layers
 FAR_PHOTO = "ortho_far"
 # asphalt on the sharp photo's UVs (trackgen drapes 1ROAD / 2ROAD when there is one): base = the photo's asphalt
@@ -77,9 +77,31 @@ def load_photo(key):
         img.pixels.foreach_get(px)
         px = px.reshape(h, w, 4)
         px[..., :3] = textures.grade_photo(px[..., :3])
+        if key != "photo_far" and data.get("photo_clean"):
+            with open(os.path.splitext(data[key])[0] + ".json") as f:
+                (ua, ub, uc), (va, vb, vc) = json.load(f)["uv"]
+            for c in data["photo_clean"]:
+                dx, dy = c["from"]
+                poly = [((ua * x + ub * y + uc) * w, (va * x + vb * y + vc) * h) for x, y in c["points"]]
+                textures.clone_patch(px[..., :3], poly, ((ua * dx + ub * dy) * w, (va * dx + vb * dy) * h), 0.15 * math.hypot(ua, ub) * w)
         img.pixels.foreach_set(px.ravel())
         _photos[key] = img
     return _photos[key]
+
+
+def unshadowed(key, img):
+    """A copy of a terrain photo without the shadows on it (textures.lift_shadows)."""
+    import numpy as np
+    with open(os.path.splitext(data[key])[0] + ".json") as f:
+        (ua, ub, _), _ = json.load(f)["uv"]
+    w, h = img.size
+    px = np.empty(w * h * 4, np.float32)
+    img.pixels.foreach_get(px)
+    px = px.reshape(h, w, 4)
+    px[..., :3] = textures.lift_shadows(px[..., :3], math.hypot(ua, ub) * w)
+    out = bpy.data.images.new(key + "_ground", w, h)
+    out.pixels.foreach_set(px.ravel())
+    return out
 
 
 def healed_photo(img):
@@ -176,6 +198,12 @@ def tree_atlas():
         import tree_bake
         return tree_bake.atlas(data["tree_models"], data["cache"])
     return np.concatenate([textures.tree_atlas()] * TREE_VIEWS, axis=0)
+
+
+def treeline():
+    """The distant woods' strip, made of the tree sprites."""
+    from trackgen import ASH, BIRCH, HORNBEAM, MAPLE, OAK, TREE_VARIANTS
+    return textures.treeline(tree_atlas(), TREE_VARIANTS, [(MAPLE, 0.8), (OAK, 0.85), (ASH, 0.6), (ASH, 0.55), (BIRCH, 0.42), (HORNBEAM, 0.7)])
 
 
 def detail_textures():
@@ -366,6 +394,8 @@ def material(name):
             img = load_photo({"ortho": "photo", "ortho_near": "photo_near", FAR_PHOTO: "photo_far"}[name])
             if name == "ortho_near":
                 img = healed_photo(img)
+            if name != FAR_PHOTO:
+                img = unshadowed("photo" if name == "ortho" else "photo_near", img)
             img.filepath_raw = os.path.join(texdir, name + ".png")
             img.file_format = "PNG"
             img.save()
