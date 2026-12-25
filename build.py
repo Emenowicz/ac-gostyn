@@ -1032,6 +1032,16 @@ def fit_centreline(cfg, force):
     print(f"wrote {CENTERLINE}: {n} points")
 
 
+def grass_on_photo():
+    """green(x, y) for trackgen.build: is the sharp photo clearly green there (mean of 5 pixels, ~20 cm)?"""
+    ortho = fit.Ortho(os.path.join(CACHE, "ortho_near.bmp"), os.path.join(CACHE, "ortho_near.json"))
+
+    def green(x, y):
+        px = [c for c in (ortho.rgb(x + dx, y + dy) for dx, dy in ((0, 0), (0.1, 0), (-0.1, 0), (0, 0.1), (0, -0.1))) if c]
+        return len(px) == 5 and sum(g - max(r, b) for r, g, b in px) > 5 * 5
+    return green
+
+
 def generate(cfg):
     _, pts = trackgen.load(TRACK_JSON, CENTERLINE)
     photo, near, far = (json.load(open(os.path.join(CACHE, n + ".json"))) if os.path.exists(os.path.join(CACHE, n + ".json"))
@@ -1042,7 +1052,7 @@ def generate(cfg):
             sur = json.load(f)
     feats = trackgen.load_features(FEATURES)
     geo = trackgen.build(cfg, pts, trackgen.load_ground(ELEVATION), feats, photo,
-                         near if photo else None, sur if photo else None, far if photo else None)
+                         near if photo else None, sur if photo else None, far if photo else None, grass_on_photo() if photo and near else None)
     errors, warnings = trackgen.validate(cfg, pts, geo)
     for w in warnings:
         print("WARN ", w)

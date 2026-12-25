@@ -305,6 +305,9 @@ else:
     here[30:80] = True
     r = textures.asphalt_macro(shaded, shadows=here)
     assert np.abs(r[20:90] - 1).max() < 0.02 and abs(r[220, 30] - 0.82) < 1e-9, "shadow filled only where marked"
+    lined = np.full((60, 60, 3), 0.40)
+    lined[30:32, 10:20] = (0.50, 0.49, 0.44)  # a faded yellow dash, 10 cm wide
+    assert np.abs(textures.asphalt_macro(lined) - 1).max() < 0.02, "faded paint leaves no ghost on the asphalt"
 
 # ground height: exact track height on the asphalt even with a higher straight 8 m away (markings sit on it), smooth
 # in between (plates across an old shortcut don't step where the nearest straight switches)
@@ -407,6 +410,10 @@ for mat in ("church_tower", "church_wall", "silo"):
             assert n_[0] * (m_[0] - c_[0]) + n_[1] * (m_[1] - c_[1]) > 0, (mat, "faces out")
 rt = trackgen._road_text({"at": [0, 0], "dir": [0, 1]}, lambda x, y: 0.0)
 assert trackgen._normal(rt[0], rt[1][0])[2] > 0 and min(v[0] for v in rt[0]) == -trackgen.ROAD_TEXT_M[1], "tops to the left"
+# long grass: only where the photo is green and the place is clear, both sides, the same every time
+tf = trackgen._tufts([(0, 0), (20, 0)], (0.4, -0.4), (0.2, 0.3), lambda x, y: x < 10, lambda x, y: y > 0, lambda x, y: 1.0)
+assert 20 < len(tf) < 45 and all(-0.3 < v[0] < 10.3 and v[1] > 0 and 0.97 < v[2] < 1.29 for part in tf for v in part[0])
+assert tf == trackgen._tufts([(0, 0), (20, 0)], (0.4, -0.4), (0.2, 0.3), lambda x, y: x < 10, lambda x, y: y > 0, lambda x, y: 1.0)
 # cracks: a ribbon facing up, pointed at both ends, each kind on its own half of the texture
 for kind, (u0, u1) in (("sealed", (0.0, 0.5)), ("open", (0.5, 1.0))):
     cv, cf, cuv = trackgen._crack({"kind": kind, "width": 0.2, "points": [[0, 0], [3, 0.4], [6, 0]]}, lambda x, y: 0.0, 3)

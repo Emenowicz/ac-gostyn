@@ -229,6 +229,8 @@ potem przerywana; `"arrows"`: malowane strzałki (`at`, `dir`, `length`) – `LI
 (`red`), `LINES_BRAKE`. `"cracks"`: pęknięcia asfaltu (`points`, `width`, `kind`: `sealed` – zalane jasną masą i znów
 pęknięte w środku, `open` – cienkie, ciemne), tylko wygląd, `LINES_CRACKS` z teksturą `crack`; przebieg z ortofotomapy, wygląd ze
 zdjęcia z ziemi. Cienkie jasne i ciemne linie w poprzek toru przy zachodnim nawrocie to przewody i ich cienie, nie pęknięcia.
+Kępy nieskoszonej trawy (`LONG_GRASS`, `trackgen._tufts`) powstają same: przy bandach, ogrodzeniach i (niższe) za tarkami, tylko tam,
+gdzie na ortofotomapie jest zielono; bez kolizji, bez pobranej ortofotomapy ich nie ma.
 `"front_fence"` (w `stands`): niski płotek 1 m przed ławkami od strony toru na całej długości. `"tents"`: białe
 namioty sędziowskie (`at`, `size`, `turn`; przy linii startu i po drugiej stronie toru, przy oponach, gdzie kolorowe przechodzą w czarne) z kolizją.
 `"banners"`: banery 3 × 0,9 m z oficjalnym logo toru (`data/logo_kartodrom.png` ze strony kartodrom-gostyn.pl,

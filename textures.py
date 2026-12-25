@@ -235,6 +235,30 @@ def soil_detail(size=512, seed=110):
     return albedo, 0.4 * grain + 0.8 * clods + 1.5 * stone - 0.6 * smoothstep(0.8, 1.8, -ruts)
 
 
+def long_grass(size=256, variants=4, seed=120):
+    """Tufts of uncut grass, RGBA, `variants` side by side (trackgen.TUFT_VARIANTS): curved blades fanning out of the
+    foot, darker there, some dry; the last variant mostly dry stalks."""
+    out = []
+    for k in range(variants):
+        rng = np.random.default_rng(seed + k)
+        yy, xx = np.mgrid[0:size, 0:size].astype(float) / size
+        img, alpha = np.ones((size, size, 3)) * (0.17, 0.24, 0.10), np.zeros((size, size))
+        for _ in range(75):
+            x0, tall, lean = 0.5 + rng.normal(0, 0.13), rng.uniform(0.35, 0.97), rng.normal(0, 0.20)
+            t = np.clip(yy / tall, 0, 1)
+            half = 0.011 * rng.uniform(0.7, 1.3) * (1 - t ** 2) + 0.002
+            cx = np.clip(x0, 0.2, 0.8) + np.clip(lean, -0.28, 0.28) * t ** 1.7
+            cover = np.clip((half - np.abs(xx - cx)) * size + 0.5, 0, 1) * (yy < tall)
+            dry = rng.random() < (0.55 if k == variants - 1 else 0.13)
+            tone = np.asarray((0.42, 0.37, 0.20) if dry else (0.20, 0.30, 0.11)) * rng.uniform(0.75, 1.25)
+            img = mix(img, np.clip(tone * (0.5 + 0.65 * t)[..., None], 0, 1), cover)
+            alpha = np.maximum(alpha, cover)
+        alpha[:, [0, -1]] = 0
+        alpha[-1] = 0
+        out.append(np.dstack((img, alpha)))
+    return np.concatenate(out, axis=1)
+
+
 # name -> (maker, normal-map strength, tile in metres)
 DETAILS = {"grass_detail": (grass_detail, 3.0, 1.5), "soil_detail": (soil_detail, 3.0, 2.0)}
 
@@ -274,7 +298,8 @@ def asphalt_macro(rgb, ref_px=None, radius_px=2, clip=(0.82, 1.3), shadows=None,
     in the mask track (h, w) only (default everywhere)."""
     lum = rgb.mean(axis=2)
     sat = rgb.max(axis=2) - rgb.min(axis=2)
-    near_paint = _box_blur((lum > 0.62).astype(float), 2) > 0
+    # white paint, and thin lines brighter than their surroundings: the faded yellow ones, which the model paints itself
+    near_paint = _box_blur(((lum > 0.62) | (lum - _box_blur(lum, 10) > 0.045)).astype(float), 2) > 0
     valid = ((sat < 0.08) & (lum > 0.12) & (lum < 0.62) & ~near_paint).astype(float)
     num, den = lum * valid, valid
     for _ in range(2):
