@@ -1179,6 +1179,47 @@ def lift_shadows(rgb, px_per_m, level=0.75, most=2.2):
     return np.clip(rgb * gain[..., None] * (1 - w) + lit[..., None] * tone * w, 0, 1)
 
 
+def tree_clumps(cell=256, looks=4, seed=310):
+    """The leaf clumps (tree_bake.clumps' layout) without the tree models: round pieces of the procedural crowns."""
+    src = tree_atlas(w=2 * cell, h=2 * cell)
+    y, x = (np.mgrid[0:cell, 0:cell] + 0.5) / cell - 0.5
+    out = np.zeros((4 * cell, looks * cell, 4))
+    for k, kind in enumerate((4, 5, 1, 2)):
+        crop = src[cell - cell // 4:2 * cell - cell // 4, kind * 2 * cell + cell // 2:kind * 2 * cell + cell // 2 + cell]
+        for row in range(4):
+            ragged = noise((cell, cell), 4, seed + 4 * k + row)
+            piece = crop[:, ::-1] if row % 2 else crop
+            a = (np.hypot(x, y) < 0.40 + 0.035 * ragged) * piece[..., 3]
+            out[row * cell:(row + 1) * cell, k * cell:(k + 1) * cell] = np.dstack((piece[..., :3] * (1.0 if row < 2 else 0.62), a))
+    return out
+
+
+def bark(birch=False, size=512, seed=312):
+    """Bark, u once round the trunk, v 2 m: brown with upright furrows, or a birch's white with dark bands."""
+    y, x = np.mgrid[0:size, 0:size] / size
+    fine, slow = noise((size, size), 2, seed), noise((size, size), 25, seed + 1)
+    if birch:
+        rng, marks = np.random.default_rng(seed), np.zeros((size, size))
+        for _ in range(60):
+            cx, cy, w, h = rng.random(), rng.random(), rng.uniform(0.03, 0.14), rng.uniform(0.003, 0.010)
+            dx, dy = (x - cx + 0.5) % 1 - 0.5, (y - cy + 0.5) % 1 - 0.5
+            marks = np.maximum(marks, np.clip(1.5 - (dx / w) ** 2 - (dy / h) ** 2, 0, 1))
+        col = mix(np.full((size, size, 3), (0.70, 0.68, 0.63)) * (1 + 0.05 * slow + 0.04 * fine)[..., None], (0.13, 0.12, 0.11), marks)
+        return np.clip(col, 0, 1), -0.4 * marks
+    furrow = np.abs(np.sin(2 * np.pi * (7 * x) + 1.1 * slow)) ** 0.6
+    col = np.array((0.33, 0.27, 0.21)) * (0.45 + 0.6 * furrow + 0.08 * fine)[..., None]
+    return np.clip(col, 0, 1), furrow
+
+
+def tarp(colour, size=512, seed=314):
+    """Weathered plastic sheet, 2 m: creases, dust, a few pale sheen streaks."""
+    slow, mid, fine = noise((size, size), 45, seed), noise((size, size), 10, seed + 1), noise((size, size), 1.5, seed + 2)
+    crease = np.exp(-(noise((size, size), 22, seed + 3) / 0.10) ** 2)
+    col = np.array(colour) * (1 + 0.14 * slow + 0.08 * mid + 0.03 * fine)[..., None]
+    col = mix(col, (0.62, 0.68, 0.64), 0.08 * crease)
+    return np.clip(mix(col, (0.40, 0.36, 0.28), 0.35 * smoothstep(0.6, 1.8, slow)), 0, 1), 0.3 * crease + 0.5 * mid
+
+
 def clone_patch(rgb, poly, shift, feather):
     """Clone stamp on a photo (h, w, 3), in place: inside the polygon (px: x, y) the pixels `shift` = (dx, dy) px away,
     the edge softened over `feather` px. For what the photo shows where the model has its own object (features
@@ -1285,7 +1326,9 @@ SURFACES = {"road": (asphalt, 6.0), "concrete": (concrete, 4.0), "kerb": (kerb_s
             "roof_red": (red_roof, 2.0), "awning": (pantile, 3.0),
             "booth": (booth_facade, 2.0), "booth_sign": (booth_sign, 2.0), "booth_side": (booth_side, 2.0),
             "garage": (garage_facade, 1.0), "garage_sign": (garage_sign, 2.0), "cone": (cone, 0.5),
-            "far_fields": (far_fields, 0.5), "church_tower": (church_tower, 1.0), "church_wall": (church_wall, 1.0), "silo": (silo_wall, 1.0),
+            "far_fields": (far_fields, 0.5), "bark": (bark, 2.0), "bark_birch": (lambda: bark(birch=True), 1.0),
+            "tarp_green": (lambda: tarp((0.33, 0.41, 0.34)), 1.5),  # 5 cm photo: washed-out green sheets, one grey
+            "tarp_foil": (lambda: tarp((0.40, 0.41, 0.44), seed=318), 1.5), "church_tower": (church_tower, 1.0), "church_wall": (church_wall, 1.0), "silo": (silo_wall, 1.0),
             "church_roof": (lambda: red_roof(seed=292, colour=(0.52, 0.20, 0.12)), 1.0), "monument": (monument, 0.5),
             "shed": (shed_facade, 2.0), "far_hall": (hall_facade, 1.5), "roof": (roof, 2.0), "timing_board": (timing_board, 0.5),
             "lamp": (lamp_atlas, 0.5), "railing": (railing, 0.5), "banner": (banner, 0.5),
