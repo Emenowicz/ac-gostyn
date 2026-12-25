@@ -119,6 +119,20 @@ def paint_white(size=256, seed=60, colour=WHITE):
     return albedo, 0.3 * grain
 
 
+def paint_worn(w=128, h=2048, seed=290):
+    """Old white lines nearly gone, RGBA, a 4 m tile along v; left half worn, right half faint: the paint is left on the
+    stones' tops only, in patches, with ragged edges (the manoeuvring yard's markings under the car park, 5 cm photo)."""
+    half = w // 2
+    x = (np.arange(half) + 0.5) / half - 0.5
+    edge = smoothstep(0.5, 0.36, np.abs(x)[None, :] + 0.05 * noise((h, half), 3, seed))
+    grain, patch = noise((h, half), 1.2, seed + 1), noise((h, half), 40, seed + 2)
+    out = np.zeros((h, w, 4))
+    out[..., :3] = np.asarray(WHITE) * 0.92
+    for k, (cover, bare) in enumerate(((0.45, 0.2), (0.26, -0.1))):
+        out[:, k * half:(k + 1) * half, 3] = np.clip(edge * cover * smoothstep(-0.9, 0.9, grain + 0.6 * patch + bare), 0, 1)
+    return out
+
+
 def chequer(w=128, h=512, rows=3, squares=16, seed=90):
     """Chequered start/finish band: `rows` squares across the band (u), `squares` per 4 m tile along the line (v)."""
     u = (np.arange(w)[None, :] + 0.5) / w * np.ones((h, 1))

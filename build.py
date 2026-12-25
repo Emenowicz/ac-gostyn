@@ -178,7 +178,7 @@ def fetch_elevation(cfg):
 
 
 FEATURES_MULTILINE = {"painted_lines", "painted_cross", "barriers", "kerbs", "extra_asphalt", "stands", "trees",
-                      "tyre_groups", "cameras", "landmarks", "road_lines", "brake_lines", "cracks"}
+                      "tyre_groups", "cameras", "landmarks", "road_lines", "brake_lines", "cracks", "paint", "fences"}
 
 
 def write_features(feats):

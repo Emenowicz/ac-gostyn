@@ -441,6 +441,15 @@ pt = trackgen._paint([{"kind": "grid", "corners": [[0, 2], [4, 2], [4, 0], [0, 0
                        "bands": [[0, 0.5, "boxes"], [0.5, 1, "blue"]], "line": 0.05}], lambda x, y: 1.0)
 assert len(pt["paint_mint"]) == 2 and len(pt["paint_blue"]) == 1 and len(pt["paint_white"]) == 4 * 4 + 4
 assert all(1.0 < v[2] < 1.02 for k in pt for part in pt[k] for v in part[0])
+# worn paint: each strength on its half of the texture, under the fresh lines
+for colour, (u0, u1) in (("worn", (0.0, 0.5)), ("faint", (0.5, 1.0))):
+    (wv, wf, wuv), = trackgen._paint([{"name": "w", "kind": "line", "points": [[0, 0], [6, 0]], "width": 0.1, "colour": colour}],
+                                     lambda x, y: 1.0)["paint_worn"]
+    assert all(u0 < u < u1 for u, _ in wuv) and all(1.0 < v[2] < 1.0 + 1.5 * trackgen.PAINT_LIFT for v in wv)
+# mobile fence: whole panels of about 3.5 m, a foot at every joint, frames standing between them
+pm, pf = trackgen._panel_fence([(0, 0), (7, 0), (7, 3.4)], lambda x, y: 0.1 * x, 2.0)
+assert len(pm) == 3 and len(pf) == 4 + 3 * 4
+assert all(abs(max(v[2] - 0.1 * v[0] for v in part[0]) - 2.0) < 1e-6 for part in pm)
 # stairs: steps rising from the bottom to the top ground height, railings on both sides
 stp, rl = trackgen._stairs({"bottom": [0, 0], "top": [5, 0], "width": 1.2}, lambda x, y: 0.2 * x)
 tops = [max(v[2] for v in s_[0]) for s_ in stp]
