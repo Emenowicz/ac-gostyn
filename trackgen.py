@@ -889,7 +889,7 @@ def _gate(a, b, ground, height):
 
 PAINT_LIFT = 0.008  # painted areas on a plate / the asphalt; their outlines a little higher
 FACADE_TILE_M = {"club": 6.0, "annex": 4.0, "booth": 4.2, "shed": 3.0, "garage": 3.0}  # facade textures repeat every this many metres (textures)
-SCENERY_PREFIXES = ("LONG_GRASS", "CAR_", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
+SCENERY_PREFIXES = ("LONG_GRASS", "CAR_", "KART_", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
 FAR_SKIRT_M = 0.6  # skirt hanging from the terrain's edge: no crack where the coarse surroundings meet it
 FAR_TREE_SINK_M = 1.0  # surrounding trees stand this far into the ground (coarse ground cells on slopes)
 FAR_TREE_FULL_M = 300.0  # surrounding trees farther than this from the track: two crossed planes instead of four
