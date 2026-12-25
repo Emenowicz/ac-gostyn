@@ -78,6 +78,7 @@ data/*.csv, *.json -> trackgen.py -> build/mesh.json -> blender_build.py (in Ble
   (the terrain = the `ortho` photo's extent), joined to the terrain on its edge. Its buildings come from
   `build.fetch_buildings` (OSM outlines, roof shapes fitted to the surface model; also `build.py fetch-buildings`).
   The church, hill monument and silo dome are `landmarks` in `features.json` (`trackgen._landmarks`, `FAR_MARK_*`).
+  Beyond the surroundings' edge `trackgen._horizon` adds invented fields and woods (`FAR_FIELDS`, `FAR_WOODS`).
 
 Constants are shared across files: `kn5.py` imports `trackgen.SMOOTH_MATERIALS` (smooth vs flat shading also
 decides the KN5 vertex count, see `trackgen.ac_vertex_count`); `textures.py` texel sizes must match trackgen's UVs;

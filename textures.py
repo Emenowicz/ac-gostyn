@@ -344,6 +344,10 @@ TREE_KINDS = [  # (leaf colour, crown centre height, crown half-width, half-heig
     ((0.25, 0.34, 0.12), 0.66, 0.36, 0.32),  # lighter, higher crown
     ((0.17, 0.27, 0.11), 0.58, 0.44, 0.40),  # dark, wide
     ((0.11, 0.21, 0.12), None, 0.36, None),  # conifer: a cone from 12 % up to the top
+    ((0.27, 0.36, 0.13), 0.60, 0.38, 0.38),  # birch
+    ((0.20, 0.30, 0.11), 0.57, 0.40, 0.41),  # ash
+    ((0.13, 0.22, 0.09), None, 0.40, None),  # hornbeam, dense, pointed
+    ((0.20, 0.29, 0.11), 0.52, 0.42, 0.46),  # shrub
 ]
 
 
@@ -1156,6 +1160,99 @@ def heal_verge(rgb, hard, px_per_m, near_m=0.4, far_m=0.8, seed=95):
     return np.clip(mix(rgb, fill, fade), 0, 1)
 
 
+def lift_shadows(rgb, px_per_m, level=0.75, most=2.2):
+    """The aerial photo's shadows out of the ground (the game casts its own): where the photo, averaged over ~1 m, is
+    darker than `level` x its usual brightness, it is brightened towards that and its blue cast (skylight) turned to
+    the grass's colour. Brighter ground stays as it is."""
+    weights = np.array([0.2126, 0.7152, 0.0722])
+    lum = (rgb * weights).sum(-1)
+    k = max(1, round(0.5 * px_per_m))
+    local = np.maximum(_box_blur(_box_blur(lum, k), k), 0.02)
+    grass = (rgb[..., 1] > rgb[..., 0]) & (rgb[..., 1] > rgb[..., 2] * 1.1) & (lum > 0.08)
+    if not grass.any():
+        return rgb
+    usual = np.median(lum[grass])
+    tone = np.median(rgb[grass], axis=0) / max((np.median(rgb[grass], axis=0) * weights).sum(), 1e-6)
+    gain = np.clip(level * usual / local, 1, most)
+    w = np.clip((gain - 1) / 0.5, 0, 1)[..., None] * 0.8
+    lit = lum * gain
+    return np.clip(rgb * gain[..., None] * (1 - w) + lit[..., None] * tone * w, 0, 1)
+
+
+def clone_patch(rgb, poly, shift, feather):
+    """Clone stamp on a photo (h, w, 3), in place: inside the polygon (px: x, y) the pixels `shift` = (dx, dy) px away,
+    the edge softened over `feather` px. For what the photo shows where the model has its own object (features
+    "photo_clean")."""
+    h, w, _ = rgb.shape
+    (xs, ys), m = zip(*poly), int(2 * feather) + 2
+    x0, x1, y0, y1 = max(int(min(xs)) - m, 0), min(int(max(xs)) + m, w), max(int(min(ys)) - m, 0), min(int(max(ys)) + m, h)
+    Y, X = np.mgrid[y0:y1, x0:x1] + 0.5
+    inside = np.zeros(X.shape, bool)
+    for (ax, ay), (bx, by) in zip(poly, poly[1:] + poly[:1]):
+        if ay != by:
+            inside ^= ((ay > Y) != (by > Y)) & (X < (bx - ax) * (Y - ay) / (by - ay) + ax)
+    k = max(1, int(feather))
+    mask = np.clip(_box_blur(_box_blur(inside.astype(float), k), k) * 1.6, 0, 1)[..., None]
+    src = rgb[np.clip(np.arange(y0, y1) + round(shift[1]), 0, h - 1)][:, np.clip(np.arange(x0, x1) + round(shift[0]), 0, w - 1)]
+    rgb[y0:y1, x0:x1] = rgb[y0:y1, x0:x1] * (1 - mask) + src * mask
+
+
+def far_fields(size=2048, seed=296):
+    """The farmland beyond the surroundings, one HORIZON_FIELDS_M tile: long strips of fields in the colours of the
+    graded orthophoto (young wheat, stubble, ploughed soil, meadow) with faint tractor lines."""
+    rng = np.random.default_rng(seed)
+    colours = [(0.17, 0.25, 0.10), (0.21, 0.29, 0.12), (0.14, 0.21, 0.09), (0.33, 0.31, 0.19), (0.28, 0.24, 0.16), (0.23, 0.27, 0.13)]
+    out, y, x = np.zeros((size, size, 3)), *np.mgrid[0:size, 0:size]
+    stack = [(0, 0, size, size)]
+    while stack:
+        x0, y0, x1, y1 = stack.pop()
+        w, h = x1 - x0, y1 - y0
+        if max(w, h) > size * 0.30 or (w * h > (size * 0.13) ** 2 and rng.random() < 0.75):
+            t = rng.uniform(0.3, 0.7)
+            stack += ([(x0, y0, x0 + int(w * t), y1), (x0 + int(w * t), y0, x1, y1)] if w > h * rng.uniform(0.5, 1.6) else
+                      [(x0, y0, x1, y0 + int(h * t)), (x0, y0 + int(h * t), x1, y1)])
+            continue
+        rows = 1 + 0.05 * np.sin((x if w < h else y)[y0:y1, x0:x1] * 2 * np.pi / 14)
+        out[y0:y1, x0:x1] = np.array(colours[rng.integers(len(colours))]) * rng.uniform(0.9, 1.1) * rows[..., None]
+        out[y0:y0 + 2, x0:x1] *= 0.75
+        out[y0:y1, x0:x0 + 2] *= 0.75
+    grain = 1 + 0.06 * noise((size, size), 2, seed) + 0.08 * noise((size, size), 60, seed + 1)
+    return np.clip(out * grain[..., None], 0, 1), np.zeros((size, size))
+
+
+def treeline(atlas, kinds, order, w=4096, h=512, seed=297):
+    """A strip of distant wood (RGBA, repeats along u) put together from the tree atlas's sprites: three rows of trees,
+    the back ones taller and darker, solid at the foot. order = the kinds to use, (kind, its width / height)."""
+    cell = atlas.shape[0] // 2
+    rng, out = np.random.default_rng(seed), np.zeros((h, w, 4))
+    out[..., :3] = (0.12, 0.16, 0.07)
+    for row, (tall, dark, step) in enumerate(((0.92, 1.0, 0.36), (0.80, 1.15, 0.36), (0.62, 1.3, 0.40))):
+        x = 0.0
+        while x < w:
+            kind, slim = order[rng.integers(len(order))]
+            th = int(h * tall * rng.uniform(0.78, 1.08))
+            th = min(th, h - 2)
+            tw = max(8, int(th * slim / 0.83))
+            view = rng.integers(2) * cell
+            sprite = atlas[view:view + cell, kind * cell:(kind + 1) * cell]
+            iy = (np.arange(th) + 0.5) * cell / th
+            ix = (np.arange(tw) + 0.5) * cell / tw
+            if rng.random() < 0.5:
+                ix = ix[::-1]
+            f = max(1, cell // th)  # averaged down, not point sampled
+            s = sum(sprite[np.clip(iy + d * cell / th / f - cell / th / 2, 0, cell - 1).astype(int)][:, np.clip(ix, 0, cell - 1).astype(int)]
+                    for d in range(f)) / f
+            cols = (int(x) + np.arange(tw)) % w
+            a = np.clip(s[..., 3:] * 1.5, 0, 1)
+            out[:th, cols, :3] = out[:th, cols, :3] * (1 - a) + s[..., :3] * dark * a
+            out[:th, cols, 3:] = np.maximum(out[:th, cols, 3:], a)
+            x += tw * step * rng.uniform(0.7, 1.3)
+    foot = int(0.26 * h)
+    out[:foot, :, 3] = 1.0
+    out[..., :3] = out[..., :3] * 0.88 + np.array((0.50, 0.56, 0.62)) * 0.12  # a kilometre of air in front of it
+    return np.clip(out, 0, 1)
+
+
 def write_png(path, rgba):
     """(h, w, 4) 0..1, row 0 = bottom -> 8-bit RGBA PNG (straight alpha, written as is - no premultiplying)."""
     import struct
@@ -1188,7 +1285,7 @@ SURFACES = {"road": (asphalt, 6.0), "concrete": (concrete, 4.0), "kerb": (kerb_s
             "roof_red": (red_roof, 2.0), "awning": (pantile, 3.0),
             "booth": (booth_facade, 2.0), "booth_sign": (booth_sign, 2.0), "booth_side": (booth_side, 2.0),
             "garage": (garage_facade, 1.0), "garage_sign": (garage_sign, 2.0), "cone": (cone, 0.5),
-            "church_tower": (church_tower, 1.0), "church_wall": (church_wall, 1.0), "silo": (silo_wall, 1.0),
+            "far_fields": (far_fields, 0.5), "church_tower": (church_tower, 1.0), "church_wall": (church_wall, 1.0), "silo": (silo_wall, 1.0),
             "church_roof": (lambda: red_roof(seed=292, colour=(0.52, 0.20, 0.12)), 1.0), "monument": (monument, 0.5),
             "shed": (shed_facade, 2.0), "far_hall": (hall_facade, 1.5), "roof": (roof, 2.0), "timing_board": (timing_board, 0.5),
             "lamp": (lamp_atlas, 0.5), "railing": (railing, 0.5), "banner": (banner, 0.5),
@@ -1202,4 +1299,4 @@ SEAM_AXES = {"kerb": (1,), "club": (1,), "annex": (1,), "shed": (1,), "far_hall"
              "booth": (), "booth_sign": (), "booth_side": (), "garage": (1,), "garage_sign": (), "cone": (),
              "church_tower": (), "church_wall": (1,), "monument": (), "awning": (1,),
              "timing_board": (),
-             "lamp": (), "railing": (), "banner": ()}  # flat colours, no relief
+             "lamp": (), "railing": (), "banner": (), "far_fields": ()}  # flat colours, no relief

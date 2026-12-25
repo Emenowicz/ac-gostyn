@@ -178,7 +178,7 @@ def fetch_elevation(cfg):
 
 
 FEATURES_MULTILINE = {"painted_lines", "painted_cross", "barriers", "kerbs", "extra_asphalt", "stands", "trees",
-                      "tyre_groups", "cameras", "landmarks", "road_lines", "brake_lines", "cracks", "paint", "fences", "cars"}
+                      "tyre_groups", "cameras", "landmarks", "road_lines", "brake_lines", "cracks", "paint", "fences", "cars", "far_trees"}
 
 
 def write_features(feats):
@@ -1101,6 +1101,7 @@ def generate(cfg):
                    "photo_far": os.path.join(CACHE, "ortho_far.bmp") if photo and far and sur else None,
                    "photo_shadows": [[[a * x + b * y + c for a, b, c in near["uv"]] for x, y in s["points"]]
                                      for s in feats.get("photo_shadows", [])] if photo and near and feats else [],
+                   "photo_clean": feats.get("photo_clean", []) if feats else [],
                    "tree_models": tree_model_paths(), "cache": CACHE,
                    "models": {f"model_{n}": os.path.join(CACHE, "models", n) for n in models}}, f)
     write_preview(geo, os.path.join(BUILD, "preview.svg"))

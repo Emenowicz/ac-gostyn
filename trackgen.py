@@ -18,7 +18,7 @@ ROAD_UV_M = 8.0  # asphalt (track and plates): a bigger tile, so its repeats don
 # the stack's top are separate ring bands, so the grooves and rims stay sharp); the rest is flat shaded, and ksEditor
 # then splits a vertex into a copy per face around it (the copies count towards the KN5 65534-vertex limit, see
 # ac_vertex_count; the tyre stacks are split into several objects)
-SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "paint_worn", "crack", "brake_text", "long_grass", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
+SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "paint_worn", "far_fields", "crack", "brake_text", "long_grass", "tree", "treeline", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
                     "tyre_red", "tyre_yellow", "tyre_black"}
 GROUND_SINK_M = 0.05  # terrain sits below the drivable surfaces to avoid z-fighting
 EDGE_BLEND_M = 2.0  # beyond the asphalt edge the ground height eases from the track's into a smooth average
@@ -639,20 +639,38 @@ def _tyre_stacks(points, base_fn, height, seg=TYRE_SEG, colour=None):
     return out
 
 
-TREE_VARIANTS = 4  # tree kinds side by side in the tree texture, u (tree_bake.py / textures.tree_atlas)
+TREE_VARIANTS = 8  # tree kinds side by side in the tree texture, u (tree_bake.KINDS / textures.TREE_KINDS)
+MAPLE, OAK, WILLOW, FIR, BIRCH, ASH, HORNBEAM, SHRUB = range(TREE_VARIANTS)
 TREE_VIEWS = 2  # views of each kind above one another, v: the crossed planes alternate between them
 
 
-def _trees(trees, ground, planes=4):
+def tree_kind(r, h, seed):
+    """The sprite whose own proportions suit a crown of radius r on a tree h tall, so that it isn't stretched: a low one
+    a shrub, a tall slim one a birch or an ash, a broad one a willow or an oak, else a maple or an oak."""
+    slim = h / (2 * r)
+    if h < 4.5:
+        return SHRUB if slim < 1.2 else HORNBEAM
+    if slim > 1.35:
+        return (BIRCH, ASH, ASH)[seed % 3] if h > 9 else (ASH, MAPLE)[seed % 2]
+    return (WILLOW, OAK)[seed % 2] if slim < 1.0 else (MAPLE, OAK, MAPLE)[seed % 3]
+
+
+TREE_V_INSET = 0.004  # off the top of a view row: the row above starts with its trees' feet (mipmaps pull them in)
+TREE_GRID = (6, 6)  # cells across, up in a waved plane
+
+
+def _trees(trees, ground, planes=4, wave=False):
     """Each tree [x, y, crown radius, height(, sprite kind)]: `planes` vertical planes crossed (four: at 45 deg),
     2.4 r wide (the sprite's crown fills ~80 % of it), double-sided (AC draws one side), standing 0.1 m into the
-    ground; without a kind a broadleaf sprite variant from the position, and a turn per tree, so neighbours differ.
-    Neighbouring planes show different views of the kind (the second view is the tree turned 90 deg)."""
+    ground; without a kind the one that suits its proportions (tree_kind), and a turn per tree, so neighbours differ.
+    Neighbouring planes show different views of the kind (the second view is the tree turned 90 deg).
+    wave: the planes are sheets waving through the crown instead of flat (the foot stays straight): a flat one seen
+    edge-on is a dark column in the middle of the tree. For the trees near the track, it takes 36 x the faces."""
     verts, faces, uvs = [], [], []
     for t in trees:
         x, y, r, h = t[:4]
         seed = int(abs(x * 7.3 + y * 13.1) * 10)
-        var = t[4] if len(t) > 4 else seed % (TREE_VARIANTS - 1)  # the last sprite (conifer) only when asked for
+        var = t[4] if len(t) > 4 else tree_kind(r, h, seed)
         turn = (seed % 45) * math.pi / 180
         z0, half = ground(x, y) - 0.1, 1.2 * r
         u0, u1 = var / TREE_VARIANTS, (var + 1) / TREE_VARIANTS
@@ -660,7 +678,23 @@ def _trees(trees, ground, planes=4):
             a = turn + k * math.pi / planes
             dx, dy = half * math.cos(a), half * math.sin(a)
             v0, v1 = (k % TREE_VIEWS) / TREE_VIEWS, (k % TREE_VIEWS + 1) / TREE_VIEWS
+            v1 -= TREE_V_INSET
             base = len(verts)
+            if wave:
+                nx, nz = TREE_GRID
+                rng = random.Random(seed * 8 + k)
+                for j in range(nz + 1):
+                    deep = 0.32 * r * min(max((j / nz - 0.1) / 0.25, 0.0), 1.0)
+                    for i in range(nx + 1):
+                        s, d = 2 * i / nx - 1, rng.uniform(-deep, deep)
+                        verts.append((x + dx * s - d * math.sin(a), y + dy * s + d * math.cos(a), z0 + h * j / nz))
+                        uvs.append((u0 + (u1 - u0) * i / nx, v0 + (v1 - v0) * j / nz))
+                for j in range(nz):
+                    for i in range(nx):
+                        q = base + j * (nx + 1) + i
+                        q = [q, q + 1, q + nx + 2, q + nx + 1]
+                        faces += [q, q[::-1]]
+                continue
             verts += [(x - dx, y - dy, z0), (x + dx, y + dy, z0), (x + dx, y + dy, z0 + h), (x - dx, y - dy, z0 + h)]
             uvs += [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
             faces += [[base, base + 1, base + 2, base + 3], [base + 3, base + 2, base + 1, base]]
@@ -892,6 +926,7 @@ FACADE_TILE_M = {"club": 6.0, "annex": 4.0, "booth": 4.2, "shed": 3.0, "garage":
 SCENERY_PREFIXES = ("LONG_GRASS", "CAR_", "KART_", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
 FAR_SKIRT_M = 0.6  # skirt hanging from the terrain's edge: no crack where the coarse surroundings meet it
 FAR_TREE_SINK_M = 1.0  # surrounding trees stand this far into the ground (coarse ground cells on slopes)
+FAR_TREE_WAVE_M = 200.0  # nearer than this: their planes waved (_trees)
 FAR_TREE_FULL_M = 300.0  # surrounding trees farther than this from the track: two crossed planes instead of four
 FAR_WALL_COLOURS = 6  # house wall materials far_wall_0..5 (textures.FAR_WALL_PLASTERS)
 FAR_WALL_TILES = (4, 2)  # their texture: this many window bays x storeys, each window a little different
@@ -989,6 +1024,50 @@ def _house(b, height, k, centre=(0.0, 0.0)):
     return walls, (rv, rf, [(0.0, 0.0)] * len(rv))
 
 
+HORIZON_RINGS = (1.0, 1.12, 1.35, 1.8, 2.6, 4.0)  # the land beyond the surroundings: rings, x their half size
+HORIZON_FIELDS_M = 1600.0  # its field pattern repeats (textures.far_fields)
+TREELINE_M = (150.0, 19.0)  # one tile of the distant woods (blender_build.treeline): along x up
+
+
+def _horizon(gxs, gys, height, seed=11):
+    """Land beyond the surroundings' square, so the world doesn't end 700 m away in a bare edge: rings of ground growing
+    out of the square's own edge, its height easing into gently rolling fields, and strips of distant woods standing on
+    it, facing the middle. Made up, not mapped (the data ends there). -> (ground part, woods part)"""
+    (x0, x1), (y0, y1) = (gxs[0], gxs[-1]), (gys[0], gys[-1])
+    cx, cy, hx, hy = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+    edge = ([(x, y0) for x in gxs[:-1]] + [(x1, y) for y in gys[:-1]] + [(x, y1) for x in gxs[:0:-1]] + [(x0, y) for y in gys[:0:-1]])
+    n, H = len(edge), [height(*p) for p in edge]
+    plain = sorted(H)[n // 2] + 3.0
+    soft = [sum(H[(k + j) % n] for j in range(-12, 13)) / 25 for k in range(n)]  # the edge's bumps don't run outwards
+
+    def at(k, s):
+        x, y = cx + (edge[k][0] - cx) * s, cy + (edge[k][1] - cy) * s
+        t = min((s - 1.0) / 1.6, 1.0)
+        t = t * t * (3 - 2 * t)
+        near = H[k] + (soft[k] - H[k]) * min((s - 1.0) / 0.12, 1.0)
+        roll = 7.0 * math.sin(x / 410.0 + 1.3) * math.cos(y / 530.0) + 4.0 * math.sin((x + y) / 270.0)
+        return x, y, near * (1 - t) + (plain + roll) * t
+    verts = [at(k, s) for s in HORIZON_RINGS for k in range(n)]
+    faces = [[i * n + k, (i + 1) * n + k, (i + 1) * n + (k + 1) % n, i * n + (k + 1) % n]
+             for i in range(len(HORIZON_RINGS) - 1) for k in range(n)]
+    ground = (verts, faces, [(x / HORIZON_FIELDS_M, y / HORIZON_FIELDS_M) for x, y, _ in verts])
+    rng, wv, wf, wu = random.Random(seed), [], [], []
+    for _ in range(130):
+        s = rng.choice((1.05, 1.15, 1.3, 1.5, 1.8, 2.2, 2.7, 3.2)) * rng.uniform(0.96, 1.04)
+        k0, count, slant = rng.randrange(n), rng.randint(6, 26), rng.uniform(-0.006, 0.006)
+        tall, u = TREELINE_M[1] * rng.uniform(0.7, 1.15), rng.random()
+        prev = None
+        for j in range(count + 1):
+            x, y, z = at((k0 + j) % n, max(s + slant * j, 1.02))
+            u += math.dist(prev, (x, y)) / TREELINE_M[0] if prev else 0.0
+            prev, b = (x, y), len(wv)
+            wv += [(x, y, z - 3.0), (x, y, z - 3.0 + tall)]
+            wu += [(u, 0.0), (u, 1.0)]
+            if j:
+                wf.append([b, b - 2, b - 1, b + 1])  # seen from the middle (the edge runs counter-clockwise)
+    return ground, (wv, wf, wu)
+
+
 def _surroundings(sur, near, ground_z, centre):
     """The land round the terrain from data/surroundings.json -> (height fn, objects):
     FAR_GROUND - its ground grid, the cells wholly inside the terrain extent `near` left out; grid lines run along
@@ -1027,6 +1106,8 @@ def _surroundings(sur, near, ground_z, centre):
     parts.append((sv, [[2 * k, 2 * k + 2, 2 * k + 3, 2 * k + 1] for k in range(len(skirt) - 1)],
                   [(p[0] / UV_M, p[1] / UV_M) for p in sv]))
     objects = [_merge("FAR_GROUND", "ortho_far", parts)]
+    fields, woods = _horizon(gxs, gys, far_h)
+    objects += [_merge("FAR_FIELDS", "far_fields", [fields]), {**_merge("FAR_WOODS", "treeline", [woods]), "normal_up": True}]
 
     walls, halls, roofs = [[] for _ in range(FAR_WALL_COLOURS)], [], []
     for k, b in enumerate(sur.get("buildings", [])):
@@ -1041,7 +1122,7 @@ def _surroundings(sur, near, ground_z, centre):
     thin = [t for t in trees if math.dist(t[:2], centre) > FAR_TREE_FULL_M]
     # feet 1 m into the ground: on slopes the coarse cells' triangles lie up to ~1 m under the bilinear height
     sunk = lambda x, y: height(x, y) - FAR_TREE_SINK_M
-    parts = [_trees([t], sunk) for t in full] + [_trees([t], sunk, planes=2) for t in thin]
+    parts = [_trees([t], sunk, wave=math.dist(t[:2], centre) <= FAR_TREE_WAVE_M) for t in full] + [_trees([t], sunk, planes=2) for t in thin]
     objects += [{**o, "normal_up": True} for o in _chunks("FAR_TREES", "tree", parts)]
     return height, [o for o in objects if o["faces"]]
 
@@ -1254,7 +1335,8 @@ def _landmarks(specs, height):
     "tower": walls `height` m up a four-sided footprint, `material` once per side, battlements if `merlons`;
     "gable": a roof (`roof`) with its ridge along the first side, walls and gables in `material` (8 m tile);
     "silo": a drum of radius `radius` to `wall` m, a dome to `top` m; "monument": a head on a pillar;
-    "steps": a flight up the hill (_stairs without its railing)."""
+    "steps": a flight up the hill (_stairs without its railing); "lamp_posts": dark park lamps `height` m tall at
+    `points`; "mast": a thin white pole; "chain": white posts every `step` m round a circle, a sagging chain between."""
     out = {}
     add = lambda mat, part: out.setdefault(mat, []).append(part)
     for s in specs:
@@ -1301,7 +1383,37 @@ def _landmarks(specs, height):
             f = [[i * (n + 1) + k, i * (n + 1) + k + 1, (i + 1) * (n + 1) + k + 1, (i + 1) * (n + 1) + k]
                  for i in range(len(rings) - 1) for k in range(n)]
             add("silo", (v, f, uv))
-            add("silo", _cuboid(x, y, z + s["top"] - 1, 0.36 * r, 0.36 * r, 3.5, 1.0, 0.0, (0.1, 0.1, 0.3, 0.3)))
+            # the conveyor housing across the dome's top and the lift's head at its end (photo from the start line)
+            add("roof", _cuboid(x + 0.05 * r, y, z + s["top"] - 1.5, 0.75 * r, 0.16 * r, 5.0, 1.0, 0.0, (0.1, 0.1, 0.9, 0.3)))
+            add("roof", _cuboid(x - 0.42 * r, y, z + s["top"] - 7.0, 0.30 * r, 0.22 * r, 12.0, 1.0, 0.0, (0.1, 0.1, 0.5, 0.9)))
+        elif s["kind"] == "lamp_posts":
+            dark = (0.1, 0.4, 0.4, 0.6)
+            for x, y in s["points"]:
+                z, h = height(x, y) - 0.3, s["height"] + 0.3
+                add("lamp", _cuboid(x, y, z, 0.11, 0.11, h, 1.0, 0.0, dark))
+                add("lamp", _cuboid(x, y, z + h, 0.30, 0.30, 0.28, 1.0, 0.0, (0.6, 0.4, 0.9, 0.6)))
+                add("lamp", _cuboid(x, y, z + h + 0.28, 0.62, 0.62, 0.07, 1.0, 0.0, dark))
+        elif s["kind"] == "mast":
+            (x, y), light = s["at"], (0.6, 0.4, 0.9, 0.6)
+            z = height(x, y) - 0.3
+            add("lamp", _cuboid(x, y, z, 0.12, 0.12, 0.6 * s["height"], 1.0, 0.0, light))
+            add("lamp", _cuboid(x, y, z + 0.6 * s["height"], 0.07, 0.07, 0.4 * s["height"] + 0.3, 1.0, 0.0, light))
+        elif s["kind"] == "chain":
+            (x, y), r = s["at"], s["radius"]
+            count = max(3, round(2 * math.pi * r / s["step"]))
+            spots = [(x + r * math.cos(2 * math.pi * k / count), y + r * math.sin(2 * math.pi * k / count)) for k in range(count)]
+            shut = lambda k: not any(a <= 360.0 * (k % count) / count <= b for a, b in s.get("gaps", []))
+            for k, p in enumerate(spots):
+                if not shut(k):
+                    continue
+                add("lamp", _cuboid(*p, height(*p) - 0.3, 0.14, 0.14, 1.25, 1.0, 0.0, (0.6, 0.4, 0.9, 0.6)))
+                q = spots[(k + 1) % count]
+                if shut(k + 1):
+                    m = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+                    zp, zq = height(*p) + 0.88, height(*q) + 0.88
+                    zm = (zp + zq) / 2 - 0.28
+                    add("lamp", _beam(p, m, zp, zm, 0.05, 0.05, (0.1, 0.4, 0.4, 0.6)))
+                    add("lamp", _beam(m, q, zm, zq, 0.05, 0.05, (0.1, 0.4, 0.4, 0.6)))
         elif s["kind"] == "monument":
             (x, y), w = s["at"], s["width"]
             z, t = height(x, y), math.radians(s.get("turn", 0.0))
@@ -1831,7 +1943,8 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
         if tufts:
             objects += [{**o, "normal_up": True} for o in _chunks("LONG_GRASS", "long_grass", tufts)]
     if (features or {}).get("trees"):  # scenery only: no digit prefix = no physics; lit from above (normal_up)
-        objects.append({**_merge("TREES", "tree", [_trees(features["trees"], ground_z)]), "normal_up": True})
+        objects += [{**o, "normal_up": True}
+                    for o in _chunks("TREES", "tree", [_trees([t], ground_z, wave=True) for t in features["trees"]])]
     benches, fences, stand_posts = [], [], []  # the fence posts are galvanised like the rest (FENCE_POSTS)
     for st in (features or {}).get("stands", []):  # benches + fence; the fence also gets a collision box (1WALL)
         p0 = st["points"][len(st["points"]) // 2]
@@ -2012,6 +2125,9 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
             objects.append(_merge("2PIT", "yard" if photo_near else "road", yard))
     objects.append(_merge("2GRASS", "ground", [terrain_mesh()]))
     if surroundings:  # the land round the terrain: distant ground, buildings, trees
+        own = (features or {}).get("far_trees", [])  # set by hand from photos, instead of the surface model's there
+        surroundings = dict(surroundings, trees=[t for t in surroundings.get("trees", [])
+                                                 if all(math.dist(t[:2], o[:2]) > 2.5 for o in own)] + own)
         centre = (sum(s[0] for s in samples) / n, sum(s[1] for s in samples) / n)
         height, far = _surroundings(surroundings, extent, ground_z, centre)
         objects += far

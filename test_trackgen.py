@@ -345,7 +345,40 @@ assert min(v[2] for v in tv) == 0.9 and max(v[2] for v in tv[:16]) == 8.9, "0.1 
 assert all(abs(trackgen._normal(tv, f)[2]) < 1e-9 for f in tf), "vertical planes"
 # neighbouring planes on different view rows of the atlas (v 0..0.5, 0.5..1), each row whole
 rows = [(min(v for _, v in tu[k:k + 4]), max(v for _, v in tu[k:k + 4])) for k in range(0, 16, 4)]
-assert rows == [(0.0, 0.5), (0.5, 1.0)] * 2 and trackgen.TREE_VIEWS == 2, rows
+top_ = trackgen.TREE_V_INSET
+assert rows == [(0.0, 0.5 - top_), (0.5, 1.0 - top_)] * 2 and trackgen.TREE_VIEWS == 2, rows
+# waved planes: same size and texture, straight at the foot, within the crown's depth above
+wv_, wf_, wu_ = trackgen._trees([[0.0, 0.0, 2.0, 8.0]], lambda x, y: 1.0, wave=True)
+assert len(wf_) == 2 * 4 * 36 and len(wv_) == len(wu_) == 4 * 49 and max(map(max, wf_)) < len(wv_)
+assert min(v[2] for v in wv_) == 0.9 and abs(max(v[2] for v in wv_) - 8.9) < 1e-9
+assert max(math.hypot(v[0], v[1]) for v in wv_) <= math.hypot(2.4, 0.64) + 1e-9
+assert all(abs(math.hypot(wv_[k][0], wv_[k][1]) - 2.4) < 1e-9 for p in range(4) for k in (49 * p, 49 * p + 6))
+# sprites that suit the trees' proportions; the asked-for kind wins
+kinds = lambda r, h: {trackgen.tree_kind(r, h, s) for s in range(12)}
+assert kinds(3.0, 14.0) == {trackgen.BIRCH, trackgen.ASH} and trackgen.FIR not in kinds(6.0, 11.0) | kinds(3.0, 7.0)
+assert kinds(2.0, 3.5) == {trackgen.SHRUB} and kinds(7.0, 12.0) == {trackgen.WILLOW, trackgen.OAK}
+assert trackgen._trees([[0, 0, 2.0, 8.0, trackgen.FIR]], lambda x, y: 0.0)[2][0][0] == trackgen.FIR / trackgen.TREE_VARIANTS
+# the horizon: starts exactly on the surroundings' edge, faces up; woods upright and facing the middle
+hg, (wv, wf, wu) = trackgen._horizon([-100.0, 0.0, 100.0], [-100.0, 0.0, 100.0], lambda x, y: 90.0 + 0.05 * x)
+assert all(abs(v[2] - 90.0 - 0.05 * v[0]) < 1e-9 and max(abs(v[0]), abs(v[1])) == 100.0 for v in hg[0][:8])
+assert all(trackgen._normal(hg[0], f)[2] > 0 for f in hg[1])
+for f in wf:
+    nx, ny, nz = trackgen._normal(wv, f)
+    assert abs(nz) < 1e-6 and nx * wv[f[0]][0] + ny * wv[f[0]][1] < 0
+# a waved tree in the KN5: its crooked quads don't multiply the vertices, normals up
+import kn5  # noqa: E402
+kv_, ki_ = kn5.mesh_buffers({"name": "T", "material": "tree", "verts": wv_, "faces": wf_, "uvs": wu_, "normal_up": True})
+assert len(kv_) == len(wv_) and len(ki_) == 6 * len(wf_) and all(v[3:6] == (0.0, 1.0, 0.0) for v in kv_)
+# shadows out of the photo: the dark bluish half comes up to a green near the lit one, which stays
+shade = np.full((80, 80, 3), (0.24, 0.30, 0.16))
+shade[:, 50:] = (0.07, 0.10, 0.10)
+lifted = textures.lift_shadows(shade, 4)
+assert np.allclose(lifted[:, :40], shade[:, :40]) and lifted[40, 70, 1] > 0.19 and lifted[40, 70, 1] > 1.3 * lifted[40, 70, 2]
+# clone stamp: the stain takes the pixels beside it, the rest stays
+stain = np.full((60, 60, 3), 0.3)
+stain[20:30, 20:30] = (0.8, 0.1, 0.1)
+textures.clone_patch(stain, [(18, 18), (32, 18), (32, 32), (18, 32)], (0, 20), 2)
+assert abs(stain - 0.3).max() < 0.02, abs(stain - 0.3).max()
 fen = textures.fence_mesh()
 assert 0.08 < fen[..., 3].mean() < 0.25, fen[..., 3].mean()
 photo_ = np.full((200, 200, 3), (0.2, 0.3, 0.1))
