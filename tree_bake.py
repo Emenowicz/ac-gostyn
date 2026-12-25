@@ -21,28 +21,29 @@ import numpy as np
 from mathutils import Vector
 
 import textures
-from trackgen import TREE_VARIANTS, TREE_VIEWS
+from trackgen import (ASH, BIRCH, CLUMP_LOOKS, HORNBEAM, MAPLE, OAK, SHRUB, TREE_OUTLINES, TREE_VARIANTS, TREE_VIEWS,
+                      WILLOW)
 
 # trackgen's tree kinds (trackgen.tree_kind picks one by the tree's proportions). The models are small Mediterranean
 # trees and the ones round the track are Central European (photos from the track, DSM), so the broadleaves are put
 # together here: a trunk, limbs and clumps, every clump one of the models' whole crowns at about its real size.
-# "form": z, half width -> the crown's outline in tree heights; clump: its half width; n clumps; leaf: the model;
+# outline (trackgen.TREE_OUTLINES): z, half width of the crown in tree heights; clump: its half width; n clumps; leaf: the model;
 # droop: how far the clumps are stretched downwards; tint: on the leaves' colour; bark
 KINDS = [
-    dict(name="maple", leaf="tree_small_02", outline=[(0.20, 0.16), (0.35, 0.36), (0.55, 0.42), (0.78, 0.30), (0.95, 0.10)],
+    dict(name="maple", leaf="tree_small_02", outline=TREE_OUTLINES[MAPLE],
          clump=0.17, n=34, droop=1.0, tint=(1.10, 1.06, 0.80), bark="brown"),
-    dict(name="oak", leaf="island_tree_01", outline=[(0.16, 0.20), (0.34, 0.42), (0.58, 0.46), (0.80, 0.34), (0.94, 0.14)],
+    dict(name="oak", leaf="island_tree_01", outline=TREE_OUTLINES[OAK],
          clump=0.18, n=36, droop=1.0, tint=(0.92, 1.0, 0.85), bark="brown"),
-    dict(name="willow", leaf="tree_small_02", outline=[(0.06, 0.44), (0.25, 0.60), (0.50, 0.60), (0.75, 0.42), (0.93, 0.16)],
+    dict(name="willow", leaf="tree_small_02", outline=TREE_OUTLINES[WILLOW],
          clump=0.19, n=46, droop=1.35, tint=(1.05, 1.05, 0.88), bark="brown"),
     dict(name="fir", model="fir_tree_01", object="fir_tree_01_a_LOD0"),
-    dict(name="birch", leaf="tree_small_02", outline=[(0.20, 0.10), (0.36, 0.20), (0.58, 0.21), (0.80, 0.13), (0.97, 0.03)],
+    dict(name="birch", leaf="tree_small_02", outline=TREE_OUTLINES[BIRCH],
          clump=0.095, n=44, droop=1.7, tint=(1.06, 1.04, 0.84), bark="birch"),
-    dict(name="ash", leaf="tree_small_02", outline=[(0.14, 0.14), (0.32, 0.27), (0.58, 0.30), (0.82, 0.21), (0.96, 0.06)],
+    dict(name="ash", leaf="tree_small_02", outline=TREE_OUTLINES[ASH],
          clump=0.13, n=44, droop=1.15, tint=(0.98, 1.0, 0.86), bark="brown"),
-    dict(name="hornbeam", leaf="tree_small_02", outline=[(0.05, 0.30), (0.20, 0.40), (0.45, 0.33), (0.72, 0.18), (0.96, 0.03)],
+    dict(name="hornbeam", leaf="tree_small_02", outline=TREE_OUTLINES[HORNBEAM],
          clump=0.13, n=60, droop=1.1, tint=(0.95, 1.0, 0.80), bark="brown"),
-    dict(name="shrub", leaf="island_tree_01", outline=[(0.04, 0.50), (0.30, 0.66), (0.60, 0.58), (0.88, 0.26)],
+    dict(name="shrub", leaf="island_tree_01", outline=TREE_OUTLINES[SHRUB],
          clump=0.27, n=30, droop=1.0, tint=(0.92, 1.0, 0.88), bark="brown")]
 CLUMP_OBJECTS = {"tree_small_02": "tree_small_02_LOD0", "island_tree_01": "island_tree_01_LOD0"}
 CROWN_MATERIALS = ("leaves", "branches", "twig")  # material names of a model's crown (the rest is trunk)
@@ -63,6 +64,7 @@ def cache_key(models):
     h = hashlib.sha1()
     with open(__file__, "rb") as f:
         h.update(f.read())
+    h.update(repr((KINDS, CLUMP_LOOKS)).encode())
     for asset in sorted(models):
         h.update(f"{asset}:{os.path.getsize(models[asset])}".encode())
     return h.hexdigest()
@@ -254,6 +256,63 @@ def _compose(sc, kind, crown, pts, seed):
     trunk.parent = root
     sc.collection.objects.link(trunk)
     return root, np.concatenate(out)
+
+
+CLUMP_CELL = 512
+CLUMP_LEAVES = (("tree_small_02", (1.10, 1.06, 0.80), 0.25), ("tree_small_02", (1.0, 1.02, 0.86), 0.215),
+                ("island_tree_01", (0.92, 1.0, 0.86), 0.22), ("tree_small_02", (0.95, 1.0, 0.80), 0.165))  # leaf, tint, lum
+assert len(CLUMP_LEAVES) == CLUMP_LOOKS
+
+
+def clumps(models, cache_dir):
+    """The leaf clumps of trackgen._clump_trees, cached like the atlas: CLUMP_LOOKS leaf looks side by side; rows from
+    the bottom: two views in the sun, the same two in the crown's shade."""
+    png, meta = os.path.join(cache_dir, "tree_clumps.png"), os.path.join(cache_dir, "tree_clumps.json")
+    key = cache_key(models)
+    if os.path.exists(png) and os.path.exists(meta):
+        with open(meta) as f:
+            if json.load(f).get("key") == key:
+                return _read_png(png)
+    before = {k: {b.as_pointer() for b in getattr(bpy.data, k)} for k in DATA}
+    sc = _setup_scene()
+    size = sc.render.resolution_x, sc.render.resolution_y
+    sc.render.resolution_x = sc.render.resolution_y = CLUMP_CELL
+    tmp, n = os.path.join(bpy.app.tempdir, "tree_clump.png"), CLUMP_CELL
+    out, raw = np.zeros((4 * n, CLUMP_LOOKS * n, 4), np.float32), {}
+    for leaf in dict.fromkeys(l for l, _, _ in CLUMP_LEAVES):
+        obj = _load(models[leaf], CLUMP_OBJECTS[leaf])
+        crown, _ = _crown(obj)
+        rng, obs = np.random.default_rng(7), []
+        for x, y, z in ((-0.12, 0, 0.40), (0.13, 0.05, 0.44), (0.0, -0.05, 0.60), (0.02, 0.1, 0.5)):
+            ob = bpy.data.objects.new("tree_bake_clump", crown)
+            ob.location, ob.scale, ob.rotation_euler = (x, y, z), (0.27,) * 3, (*rng.normal(0, 0.3, 2), rng.uniform(0, 6.28))
+            sc.collection.objects.link(ob)
+            obs.append(ob)
+        views = [_render(sc, tmp)]
+        for ob in obs:  # the second view: from the side
+            ob.location, ob.rotation_euler[2] = (-ob.location.y, ob.location.x, ob.location.z), ob.rotation_euler[2] + math.pi / 2
+        views.append(_render(sc, tmp))
+        raw[leaf] = views
+        for ob in obs:
+            bpy.data.objects.remove(ob)
+    for k, (leaf, tint, lum) in enumerate(CLUMP_LEAVES):
+        for view in range(2):
+            for shade, level in enumerate((1.0, 0.62)):
+                cell = _finish(raw[leaf][view], lum * level, tint)
+                cell[:8, :, 3] = cell[-8:, :, 3] = 0  # clear of the neighbours in the mipmaps
+                cell[:, :8, 3] = cell[:, -8:, 3] = 0
+                r = shade * 2 + view
+                out[r * n:(r + 1) * n, k * n:(k + 1) * n] = cell
+    sc.render.resolution_x, sc.render.resolution_y = size
+    bpy.data.scenes.remove(sc)
+    for k in DATA:
+        coll = getattr(bpy.data, k)
+        for block in [b for b in coll if b.as_pointer() not in before[k]]:
+            coll.remove(block)
+    textures.write_png(png, out)
+    with open(meta, "w") as f:
+        json.dump({"key": key}, f)
+    return out
 
 
 def _render(sc, path):

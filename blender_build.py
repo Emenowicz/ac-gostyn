@@ -18,7 +18,7 @@ with open(src) as f:
 # Road, concrete, kerbs and lines get procedural textures + normal maps (textures.py). What is left here is flat:
 COLORS = {"grass": (0.18, 0.40, 0.12), "ground": (0.22, 0.36, 0.15)}
 INVISIBLE = {"collider"}  # fully transparent (alpha 0): collision-only objects, shader ksPerPixelAT in ksEditor
-ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "treeline": lambda: treeline(), "fence": lambda: textures.fence_mesh(),
+ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "treeline": lambda: treeline(), "tree_clump": lambda: tree_clumps(), "fence": lambda: textures.fence_mesh(),
                   "fence_wire": lambda: textures.fence_wire(), "road_text": lambda: textures.road_text(),
                   "brake_text": lambda: textures.brake_text(), "crack": lambda: textures.crack(), "paint_worn": lambda: textures.paint_worn(),
                   "long_grass": lambda: textures.long_grass()}  # cut out (alpha test)
@@ -200,6 +200,14 @@ def tree_atlas():
     return np.concatenate([textures.tree_atlas()] * TREE_VIEWS, axis=0)
 
 
+def tree_clumps():
+    """The leaf clumps of the trees near the track: from the tree models like tree_atlas, else procedural."""
+    if data.get("tree_models"):
+        import tree_bake
+        return tree_bake.clumps(data["tree_models"], data["cache"])
+    return textures.tree_clumps()
+
+
 def treeline():
     """The distant woods' strip, made of the tree sprites."""
     from trackgen import ASH, BIRCH, HORNBEAM, MAPLE, OAK, TREE_VARIANTS
@@ -219,7 +227,7 @@ def detail_textures():
 # specular (ksSpecular, ksSpecularEXP) per material for ksEditor; the rest stays matte (grass, soil, photo terrain)
 SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_apron_red": (0.15, 20), "kerb_concrete": (0.1, 15),
          "concrete": (0.05, 10), "paint_white": (0.25, 30), "paint_mint": (0.25, 30), "paint_yellow": (0.25, 30), "paint_red": (0.25, 30),
-         "chequer": (0.25, 30), "banner": (0.15, 20), "tent": (0.1, 10),
+         "chequer": (0.25, 30), "banner": (0.15, 20), "tent": (0.1, 10), "tarp_green": (0.12, 12), "tarp_foil": (0.18, 14),
          "tyre_red": (0.15, 15), "tyre_yellow": (0.15, 15), "tyre_black": (0.15, 15), "bench": (0.1, 15),
          "fence": (0.3, 20), "fence_wire": (0.2, 15)}
 # ksAmbient = ksDiffuse for bright textures, where the default 0.35 / 0.35 (persistence.LIGHT) glared in the game

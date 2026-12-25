@@ -18,7 +18,7 @@ ROAD_UV_M = 8.0  # asphalt (track and plates): a bigger tile, so its repeats don
 # the stack's top are separate ring bands, so the grooves and rims stay sharp); the rest is flat shaded, and ksEditor
 # then splits a vertex into a copy per face around it (the copies count towards the KN5 65534-vertex limit, see
 # ac_vertex_count; the tyre stacks are split into several objects)
-SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "paint_worn", "far_fields", "crack", "brake_text", "long_grass", "tree", "treeline", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
+SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "paint_worn", "far_fields", "crack", "brake_text", "long_grass", "tree", "tree_clump", "bark", "bark_birch", "tarp_green", "tarp_foil", "treeline", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
                     "tyre_red", "tyre_yellow", "tyre_black"}
 GROUND_SINK_M = 0.05  # terrain sits below the drivable surfaces to avoid z-fighting
 EDGE_BLEND_M = 2.0  # beyond the asphalt edge the ground height eases from the track's into a smooth average
@@ -644,6 +644,103 @@ MAPLE, OAK, WILLOW, FIR, BIRCH, ASH, HORNBEAM, SHRUB = range(TREE_VARIANTS)
 TREE_VIEWS = 2  # views of each kind above one another, v: the crossed planes alternate between them
 
 
+TREE_OUTLINES = {  # the crowns' outlines: (height, half width) in tree heights, for tree_bake and _clump_trees
+    MAPLE: [(0.20, 0.16), (0.35, 0.36), (0.55, 0.42), (0.78, 0.30), (0.95, 0.10)],
+    OAK: [(0.16, 0.20), (0.34, 0.42), (0.58, 0.46), (0.80, 0.34), (0.94, 0.14)],
+    WILLOW: [(0.06, 0.44), (0.25, 0.60), (0.50, 0.60), (0.75, 0.42), (0.93, 0.16)],
+    BIRCH: [(0.20, 0.10), (0.36, 0.20), (0.58, 0.21), (0.80, 0.13), (0.97, 0.03)],
+    ASH: [(0.14, 0.14), (0.32, 0.27), (0.58, 0.30), (0.82, 0.21), (0.96, 0.06)],
+    HORNBEAM: [(0.05, 0.30), (0.20, 0.40), (0.45, 0.33), (0.72, 0.18), (0.96, 0.03)],
+    SHRUB: [(0.04, 0.50), (0.30, 0.66), (0.60, 0.58), (0.88, 0.26)],
+}
+CLUMP_LOOKS = 4  # leaf looks side by side in the clump texture (tree_bake.clumps): light, mid, oak, dark
+CLUMP_LOOK = {MAPLE: 0, BIRCH: 0, WILLOW: 1, ASH: 1, OAK: 2, SHRUB: 2, HORNBEAM: 3}
+CLUMP_TREE_M = 27.0  # trees nearer than this to the centreline are built of clumps, the rest are sprites
+
+
+def _clump_trees(trees, ground):
+    """Trees close to the track, built up instead of a sprite: a trunk and limbs, and leaf clumps under the surface of
+    the kind's outline - each a card facing outwards and one across it, twice drawn (AC draws one side); the inner and
+    the low ones from the texture's shaded rows. -> {material: parts}, one part per tree."""
+    out = {"tree_clump": [], "bark": [], "bark_birch": []}
+    for t in trees:
+        x, y, r, h = t[:4]
+        seed = int(abs(x * 7.3 + y * 13.1) * 10)
+        kind = t[4] if len(t) > 4 else tree_kind(r, h, seed)
+        rng, z0 = random.Random(seed), ground(x, y) - 0.1
+        outline = TREE_OUTLINES[kind]
+        widest, (lo, top) = max(w for _, w in outline), (outline[0][0], outline[-1][0])
+
+        def half(z):
+            for (za, wa), (zb, wb) in zip(outline, outline[1:]):
+                if z <= zb:
+                    return (wa + (wb - wa) * max(z - za, 0) / (zb - za)) / widest * r
+            return outline[-1][1] / widest * r
+        size = min(max(0.42 * r, 0.7), 1.7)
+        area = sum(2 * math.pi * half(lo + (top - lo) * (k + 0.5) / 8) * (top - lo) * h / 8 for k in range(8))
+        count = min(max(round(1.5 * area / (math.pi * size * size)), 14), 64)
+        spots = []
+        while len(spots) < count:
+            tries = []
+            for _ in range(10):
+                z = rng.uniform(lo, top)
+                if rng.random() * r > half(z) + 0.1 * r:
+                    continue
+                a, inner = rng.uniform(0, 2 * math.pi), len(spots) % 4 == 3
+                d = max(half(z) - 0.7 * size, 0) * (rng.uniform(0.0, 0.6) if inner else 1)
+                tries.append((d * math.cos(a), d * math.sin(a), max(z * h, 0.75 * size), a, inner))
+            if tries:
+                spots.append(max(tries, key=lambda q: min((math.dist(q[:3], o[:3]) for o in spots), default=0)))
+        verts, faces, uvs = [], [], []
+        look = CLUMP_LOOK[kind]
+        for px, py, pz, a, inner in spots:
+            full = 1.25 * size * rng.uniform(0.85, 1.2)
+            shade = 2 if inner or pz / h < lo + 0.22 * (top - lo) else 0
+            for card in range(2):  # the one across is smaller and in the shade: seen edge-on it is a streak
+                s = full * (1 - 0.3 * card)
+                yaw = a + math.pi / 2 * (1 - card) + rng.uniform(-0.5, 0.5)
+                tilt, roll = rng.uniform(-0.45, 0.45), rng.uniform(-0.35, 0.35)
+                ux, uy = math.cos(yaw), math.sin(yaw)
+                U = (ux * math.cos(roll), uy * math.cos(roll), math.sin(roll))
+                nx, ny = -uy * math.sin(tilt), ux * math.sin(tilt)
+                V = (nx - ux * math.sin(roll) * math.cos(tilt), ny - uy * math.sin(roll) * math.cos(tilt), math.cos(roll) * math.cos(tilt))
+                base, row = len(verts), max(shade, 2 * card) + rng.randrange(2)
+                flip = rng.random() < 0.5
+                for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                    verts.append((x + px + s * (su * U[0] + sv * V[0]), y + py + s * (su * U[1] + sv * V[1]),
+                                  max(z0 + pz + s * (su * U[2] + sv * V[2]), z0)))
+                    uvs.append(((look + (0.5 - su / 2 if flip else 0.5 + su / 2)) / CLUMP_LOOKS, (row + 0.5 + sv / 2) / 4))
+                faces += [[base, base + 1, base + 2, base + 3], [base + 3, base + 2, base + 1, base]]
+        out["tree_clump"].append((verts, faces, uvs))
+        wood = ([], [], [])
+        thick = 0.011 * h + 0.03 * r
+
+        def limb(p, q, r0, r1, seg=8, rings=4):
+            b = len(wood[0])
+            L = math.dist(p, q)
+            for i in range(rings + 1):
+                k = i / rings
+                for j in range(seg + 1):
+                    g = 2 * math.pi * j / seg
+                    rad = r0 + (r1 - r0) * k
+                    wood[0].append((p[0] + (q[0] - p[0]) * k + rad * math.cos(g), p[1] + (q[1] - p[1]) * k + rad * math.sin(g),
+                                    p[2] + (q[2] - p[2]) * k))
+                    wood[2].append((j / seg, L * k / 2))
+            for i in range(rings):
+                for j in range(seg):
+                    m = b + i * (seg + 1) + j
+                    wood[1].append([m, m + 1, m + seg + 2, m + seg + 1])
+        for sx, sy in ([(0, 0)] if kind != SHRUB else [(0.1, 0.05), (-0.1, 0.06), (0.0, -0.1)]):
+            limb((x + sx, y + sy, z0 - 0.3), (x + 3 * sx, y + 3 * sy, z0 + 0.85 * top * h), thick * (1 if kind != SHRUB else 0.5), 0.03)
+        for px, py, pz, _, inner in spots[::3]:
+            d = math.hypot(px, py)
+            z1 = min(max(pz - 0.7 * d, 0.12 * h), 0.8 * top * h)
+            if pz > z1 + 0.2:
+                limb((x, y, z0 + z1), (x + px, y + py, z0 + pz), 0.3 * thick, 0.015, 5, 2)
+        out["bark_birch" if kind == BIRCH else "bark"].append(wood)
+    return out
+
+
 def tree_kind(r, h, seed):
     """The sprite whose own proportions suit a crown of radius r on a tree h tall, so that it isn't stretched: a low one
     a shrub, a tall slim one a birch or an ash, a broad one a willow or an oak, else a maple or an oak."""
@@ -704,6 +801,39 @@ def _trees(trees, ground, planes=4, wave=False):
 TUFT_VARIANTS = 4  # sprites side by side in textures.long_grass
 TUFT_STEP_M = 0.3
 TUFT_TALL, TUFT_LOW = (0.16, 0.36), (0.08, 0.15)  # heights [m]: where the mower can't reach / behind the kerbs
+
+
+def _tarps(specs, ground):
+    """Plastic sheets lying over a bank (features "tarps"): each along a line, `width` m across, draped on the ground
+    with folds, the edges ragged and on the ground. -> {material: parts}; scenery, no collision."""
+    out = {}
+    for n, s in enumerate(specs):
+        line, w = _densify([tuple(p) for p in s["points"]], 0.3), s["width"] / 2
+        rng, m = random.Random(500 + n), 12
+        folds = [(rng.uniform(1.2, 3.2), rng.uniform(-2.5, 2.5), rng.uniform(0, 6.3), rng.uniform(0.02, 0.055)) for _ in range(7)]
+        verts, uvs, run = [], [], 0.0
+        ragged = [[rng.uniform(-1, 1) for _ in range(len(line) // 4 + 3)] for _ in range(2)]
+        for i, p in enumerate(line):
+            q0, q1 = line[max(i - 2, 0)], line[min(i + 2, len(line) - 1)]
+            L = math.dist(q0, q1)
+            dx, dy = (q1[0] - q0[0]) / L, (q1[1] - q0[1]) / L
+            run += math.dist(p, line[i - 1]) if i else 0.0
+            end = min(run, 1.2) / 1.2 * 0.35 + 0.65
+            for j in range(m + 1):
+                t = 2 * j / m - 1  # left (+1) .. right (-1) of the line
+                e = ragged[t > 0]
+                k = i / 4
+                rag = e[int(k)] + (e[int(k) + 1] - e[int(k)]) * (k % 1)
+                a = t * w * end * (1 + 0.22 * rag)
+                x, y = p[0] - dy * a, p[1] + dx * a
+                fold = sum(abs(math.sin(fx * run + fa * a + ph)) * h for fx, fa, ph, h in folds)
+                rim = j in (0, m) or i in (0, len(line) - 1)
+                verts.append((x, y, ground(x, y) + (-0.03 if rim else 0.07 + fold)))
+                uvs.append((run / 2, a / 2))
+        faces = [[i * (m + 1) + j, (i + 1) * (m + 1) + j, (i + 1) * (m + 1) + j + 1, i * (m + 1) + j + 1]
+                 for i in range(len(line) - 1) for j in range(m)]
+        out.setdefault(s["material"], []).append((verts, faces, uvs))
+    return out
 
 
 def _tufts(line, side_offsets, height, green, clear, zfn, seed=0, look=0.0):
@@ -922,7 +1052,7 @@ def _gate(a, b, ground, height):
 
 PAINT_LIFT = 0.008  # painted areas on a plate / the asphalt; their outlines a little higher
 FACADE_TILE_M = {"club": 6.0, "annex": 4.0, "booth": 4.2, "shed": 3.0, "garage": 3.0}  # facade textures repeat every this many metres (textures)
-SCENERY_PREFIXES = ("LONG_GRASS", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
+SCENERY_PREFIXES = ("LONG_GRASS", "TARPS", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
 FAR_SKIRT_M = 0.6  # skirt hanging from the terrain's edge: no crack where the coarse surroundings meet it
 FAR_TREE_SINK_M = 1.0  # surrounding trees stand this far into the ground (coarse ground cells on slopes)
 FAR_TREE_WAVE_M = 200.0  # nearer than this: their planes waved (_trees)
@@ -1856,8 +1986,12 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
         ht = grp.get("height", cfg["wall_height_m"])
         for p in grp["points"]:
             for colour, part in _tyre_stacks([tuple(p), tuple(p)], kerb_top if grp.get("on_kerb") else
-                                             lambda x, y: ground_z(x, y) - 0.02, ht,
+                                             lambda x, y, up=grp.get("lift", 0.0): ground_z(x, y) - 0.02 + up, ht,
                                              colour=grp.get("tyres")).items():
+                if part[1] and grp.get("tilt"):  # lying on a slope: leaning with it
+                    sx = (ground_z(p[0] + 0.6, p[1]) - ground_z(p[0] - 0.6, p[1])) / 1.2
+                    sy = (ground_z(p[0], p[1] + 0.6) - ground_z(p[0], p[1] - 0.6)) / 1.2
+                    part = ([(x, y, z + sx * (x - p[0]) + sy * (y - p[1])) for x, y, z in part[0]], *part[1:])
                 if part[1]:
                     stacks[colour].append(part)
             if ht >= 0.3:  # a single tyre lying flat doesn't collide, as the apex markers: a box that low is a ramp
@@ -1901,8 +2035,15 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
         if tufts:
             objects += [{**o, "normal_up": True} for o in _chunks("LONG_GRASS", "long_grass", tufts)]
     if (features or {}).get("trees"):  # scenery only: no digit prefix = no physics; lit from above (normal_up)
-        objects += [{**o, "normal_up": True}
-                    for o in _chunks("TREES", "tree", [_trees([t], ground_z, wave=True) for t in features["trees"]])]
+        near = lambda t: (len(t) < 5 or t[4] in TREE_OUTLINES) and min(math.dist(t[:2], s[:2]) for s in samples) < CLUMP_TREE_M
+        built = [t for t in features["trees"] if near(t)]
+        objects += [{**o, "normal_up": True} for o in _chunks(
+            "TREES", "tree", [_trees([t], ground_z, wave=True) for t in features["trees"] if t not in built]) if o["faces"]]
+        for mat, parts in _clump_trees(built, ground_z).items():
+            if parts:
+                objects += [{**o, "normal_up": True} if mat == "tree_clump" else o for o in _chunks(f"TREES_{mat.upper()}", mat, parts)]
+    for mat, parts in _tarps((features or {}).get("tarps", []), ground_z).items():  # sheets over the south bank
+        objects.append(_merge(f"TARPS_{mat.upper()}", mat, parts))
     benches, fences, stand_posts = [], [], []  # the fence posts are galvanised like the rest (FENCE_POSTS)
     for st in (features or {}).get("stands", []):  # benches + fence; the fence also gets a collision box (1WALL)
         p0 = st["points"][len(st["points"]) // 2]

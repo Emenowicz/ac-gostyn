@@ -369,6 +369,21 @@ for f in wf:
 import kn5  # noqa: E402
 kv_, ki_ = kn5.mesh_buffers({"name": "T", "material": "tree", "verts": wv_, "faces": wf_, "uvs": wu_, "normal_up": True})
 assert len(kv_) == len(wv_) and len(ki_) == 6 * len(wf_) and all(v[3:6] == (0.0, 1.0, 0.0) for v in kv_)
+# trees near the track built of clumps: inside the crown (+ a card), on the ground, the trunk facing outwards
+for spec in ([5.0, 5.0, 4.5, 17.0], [5.0, 5.0, 4.5, 8.0], [5.0, 5.0, 2.0, 3.0], [5.0, 5.0, 2.0, 12.0, trackgen.BIRCH]):
+    parts_ = trackgen._clump_trees([spec], lambda x, y: 1.0)
+    (cv_, cf_, cu_), = parts_["tree_clump"]
+    assert 14 * 4 <= len(cf_) <= 64 * 4 and min(v[2] for v in cv_) >= 0.9 and max(v[2] for v in cv_) < 1 + spec[3] * 1.05 + 2
+    assert max(math.hypot(v[0] - 5, v[1] - 5) for v in cv_) < 1.9 * spec[2] + 1 and all(0 <= c <= 1 for uv in cu_ for c in uv)
+    (bv_, bf_, _), = parts_["bark_birch" if len(spec) > 4 else "bark"] if len(spec) > 4 else parts_["bark"] or parts_["bark_birch"]
+    f0 = bf_[0]
+    nx, ny, _ = trackgen._normal(bv_, f0)
+    mid_ = [sum(bv_[k][c] for k in f0) / 4 - sum(bv_[k][c] for k in range(8)) / 8 for c in (0, 1)]
+    assert nx * mid_[0] + ny * mid_[1] > 0, "trunk inside out"
+assert textures.tree_clumps(cell=64).shape == (256, 64 * trackgen.CLUMP_LOOKS, 4)
+# tarps: over the ground except the rim, facing up
+(tv_, tf_, _), = trackgen._tarps([{"points": [[0, 0], [6, 1]], "width": 3, "material": "tarp_green"}], lambda x, y: 2.0)["tarp_green"]
+assert all(trackgen._normal(tv_, f)[2] > 0 for f in tf_) and min(v[2] for v in tv_) == 1.97 and 2.07 < max(v[2] for v in tv_) < 2.6
 # shadows out of the photo: the dark bluish half comes up to a green near the lit one, which stays
 shade = np.full((80, 80, 3), (0.24, 0.30, 0.16))
 shade[:, 50:] = (0.07, 0.10, 0.10)

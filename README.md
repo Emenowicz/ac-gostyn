@@ -270,6 +270,10 @@ Haven pobranych przez `fetch-trees` (`build.py: TREE_MODELS`); drzewa liściaste
 modeli) w obrysie danego gatunku (`tree_bake.KINDS`), bo modele są śródziemnomorskie i rzadkie. Render trwa ok. minuty, wynik leży w `build/cache/tree_atlas.png` i jest liczony od
 nowa dopiero po zmianie `tree_bake.py` lub modeli. Korony z liśćmi wykryte na zdjęciu po kolorze i fakturze, drzewa bez liści na zdjęciu z kwietnia (szpaler przy
 drodze na wschodzie, skarpa na południu) i iglaki przy zachodnim parkingu rozstawione ręcznie – do poprawiania w pliku.
+Drzewa bliżej niż 27 m od osi toru (`trackgen.CLUMP_TREE_M`) nie są sprite'ami: `_clump_trees` buduje pień, gałęzie i kępy liści
+(`TREES_TREE_CLUMP`, tekstura `tree_clump.png` też z `tree_bake.py`, `TREES_BARK*`). `"tarps"`: plandeki na wale za południową bandą
+(linia, `width`, `material`: `tarp_green` / `tarp_foil`), bez kolizji, odrysowane ze zdjęcia 5 cm; opony na nich to `tyre_groups` `tarp`
+(`lift` – ile nad gruntem, `tilt` – pochylone razem ze skarpą).
 `"far_trees"`: jak `trees`, ale poza zdjęciem terenu (`FAR_TREES`): ciemne drzewa u stóp górki, wielkość ze zdjęć z toru;
 zastępują drzewa z `surroundings.json` w promieniu 2,5 m. Za krańcem okolicy (700 m) `trackgen._horizon` dokłada zmyślone pola
 (`FAR_FIELDS`) i pasy lasu (`FAR_WOODS`) do ok. 2,8 km, żeby świat nie kończył się krawędzią.
