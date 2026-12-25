@@ -20,7 +20,7 @@ COLORS = {"grass": (0.18, 0.40, 0.12), "ground": (0.22, 0.36, 0.15)}
 INVISIBLE = {"collider"}  # fully transparent (alpha 0): collision-only objects, shader ksPerPixelAT in ksEditor
 ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "fence": lambda: textures.fence_mesh(),
                   "fence_wire": lambda: textures.fence_wire(), "road_text": lambda: textures.road_text(),
-                  "brake_text": lambda: textures.brake_text(), "crack": lambda: textures.crack(),
+                  "brake_text": lambda: textures.brake_text(), "crack": lambda: textures.crack(), "paint_worn": lambda: textures.paint_worn(),
                   "long_grass": lambda: textures.long_grass()}  # cut out (alpha test)
 PHOTOS = ("ortho", "ortho_near")  # orthophotos: + mask and detail textures (ksMultilayer in ksEditor)
 MATTE = set(PHOTOS) | {"grass", "ground", "ortho_far"}
@@ -199,7 +199,7 @@ SHINE = {"kerb": (0.25, 30), "kerb_apron": (0.15, 20), "kerb_apron_red": (0.15, 
 # brought down to magione's similar materials - white start line 0.48, buildings 0.25-0.37, guardrails 0.31, tyre
 # walls 0.20, the surroundings 0.21 (diffuse x detail x magicMult x (ambient + diffuse), read from magione.kn5). The
 # colours stay; asphalt, grass, kerbs and trees already sat at or under magione's and keep their values
-LIGHT_LEVEL = {"paint_white": 0.25, "chequer": 0.25, "tent": 0.24, "paint_mint": 0.26, "paint_yellow": 0.26,
+LIGHT_LEVEL = {"paint_white": 0.25, "paint_worn": 0.25, "chequer": 0.25, "tent": 0.24, "paint_mint": 0.26, "paint_yellow": 0.26,
                "paint_blue": 0.3, "club": 0.23, "annex": 0.26, "booth": 0.26, "booth_side": 0.26, "annex_sign": 0.3, "booth_sign": 0.3, "road_text": 0.25, "brake_text": 0.25, "paint_red": 0.3, "hose": 0.27,
                "garage": 0.3, "garage_sign": 0.3, "silo": 0.27, "church_tower": 0.3, "church_wall": 0.3, "cone": 0.27,
                "banner": 0.27, "far_hall": 0.27, "concrete": 0.3, "kerb_concrete": 0.3, "fence": 0.3, "railing": 0.3, "tyre_yellow": 0.27,

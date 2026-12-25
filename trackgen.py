@@ -18,7 +18,7 @@ ROAD_UV_M = 8.0  # asphalt (track and plates): a bigger tile, so its repeats don
 # the stack's top are separate ring bands, so the grooves and rims stay sharp); the rest is flat shaded, and ksEditor
 # then splits a vertex into a copy per face around it (the copies count towards the KN5 65534-vertex limit, see
 # ac_vertex_count; the tyre stacks are split into several objects)
-SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "crack", "brake_text", "long_grass", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
+SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "paint_worn", "crack", "brake_text", "long_grass", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
                     "tyre_red", "tyre_yellow", "tyre_black"}
 GROUND_SINK_M = 0.05  # terrain sits below the drivable surfaces to avoid z-fighting
 EDGE_BLEND_M = 2.0  # beyond the asphalt edge the ground height eases from the track's into a smooth average
@@ -832,6 +832,39 @@ def _fence(points, ground, height, post_every=None, tile=(None, None)):
     return mesh, posts
 
 
+PANEL = dict(length=3.5, tube=0.042, foot=(0.7, 0.24, 0.14))  # a mobile fence panel; its foot across the fence
+
+
+def _panel_fence(points, ground, height):
+    """A fence of mobile panels (photo from the paddock): every segment in whole panels about PANEL["length"] long, each
+    a galvanised tube frame filled with the mesh, its uprights standing in dark feet laid across the fence, which
+    neighbours share. Returns (mesh parts, frame parts)."""
+    galv, dark, tube = (0.5, 0.0, 1.0, 1.0), (0.1, 0.4, 0.4, 0.6), PANEL["tube"]
+    along, across, tall = PANEL["foot"]
+    joints = [tuple(points[0])]
+    for p, q in zip(points, points[1:]):
+        n = max(1, round(math.dist(p, q) / PANEL["length"]))
+        joints += [(p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n) for k in range(1, n + 1)]
+    mesh, frame = [], []
+    for i, (x, y) in enumerate(joints):
+        a, b = joints[max(i - 1, 0)], joints[min(i + 1, len(joints) - 1)]
+        d = math.dist(a, b) or 1.0
+        frame.append(_cuboid(x, y, ground(x, y) - 0.02, along, across, tall + 0.02, -(b[1] - a[1]) / d, (b[0] - a[0]) / d, dark))
+    for p, q in zip(joints, joints[1:]):
+        d = math.dist(p, q) or 1.0
+        ux, uy = (q[0] - p[0]) / d, (q[1] - p[1]) / d
+        a, b = (p[0] + 0.05 * ux, p[1] + 0.05 * uy), (q[0] - 0.05 * ux, q[1] - 0.05 * uy)
+        za, zb = ground(*a), ground(*b)
+        for x, y, z in ((*a, za), (*b, zb)):
+            frame.append(_cuboid(x, y, z + 0.03, tube, tube, height - 0.03, ux, uy, galv))
+        for h in (0.2, height):
+            frame.append(_beam(a, b, za + h, zb + h, tube, tube, galv))
+        w, t = d - 0.1, height - 0.2
+        mesh.append(([(*a, za + 0.2), (*b, zb + 0.2), (*b, zb + height), (*a, za + height)], [[0, 1, 2, 3], [3, 2, 1, 0]],
+                     [(0.0, 0.0), (w / FENCE["uv_m"], 0.0), (w / FENCE["uv_m"], t / FENCE["uv_h"]), (0.0, t / FENCE["uv_h"])]))
+    return mesh, frame
+
+
 def _gate(a, b, ground, height):
     """A field gate between posts a and b: a galvanised tube frame (top, bottom and a mid rail, end and middle
     stiles) with mesh filling it (photo by the road). Returns (frame parts, mesh parts)."""
@@ -1025,12 +1058,17 @@ def _paint(specs, zfn):
 
     kind "grid": a quadrilateral (corners TL, TR, BR, BL) cut into `bands` across its depth ([v0, v1, what]):
     "boxes" = `cols` boxes, every other one filled mint, "blue" = one blue strip; white outlines `line` wide round
-    every box and strip. kind "line": a white / blue polyline `width` wide, `dash` = [on, off] metres. zfn(x, y) = the
-    surface height there."""
-    out = {"paint_white": [], "paint_mint": [], "paint_blue": []}
+    every box and strip. kind "line": a white / blue polyline `width` wide, `dash` = [on, off] metres; colour "worn" /
+    "faint": old white paint mostly gone (textures.paint_worn), under the rest. zfn(x, y) = the surface height there."""
+    out = {"paint_white": [], "paint_mint": [], "paint_blue": [], "paint_worn": []}
     lift_fill = lambda x, y: zfn(x, y) + PAINT_LIFT - GROUND_SINK_M + 0.02  # _plate adds GROUND_SINK_M - 0.02
     lift_line = lambda x, y: zfn(x, y) + 1.5 * PAINT_LIFT
     for s in specs:
+        if s.get("colour") in ("worn", "faint"):  # each on its half of the texture
+            u0 = 0.5 * (s["colour"] == "faint")
+            v, f, uv = _ribbon(_densify(s["points"]), s["width"], lambda x, y: zfn(x, y) + 0.6 * PAINT_LIFT)
+            out["paint_worn"].append((v, f, [(u0 + 0.02 + 0.46 * a, b) for a, b in uv]))
+            continue
         if s["kind"] == "line":
             out[f"paint_{s.get('colour', 'white')}"] += [_ribbon(piece, s["width"], lift_line) for piece in
                                                         (_dashed(s["points"], s["dash"]) if "dash" in s else [_densify(s["points"])])]
@@ -1776,9 +1814,13 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
     feats = features or {}
     extra_mesh, extra_wire, extra_posts = [], [], stand_posts
     for fc in feats.get("fences", []):  # fences round the corner behind the stands (photos), collision in 1WALL
-        mesh, posts = _fence(fc["points"], ground_z, fc["height"], fc.get("post_every"),
-                             (None, None) if fc.get("kind", "mesh") == "mesh" else (2.0, 1.4))
-        (extra_mesh if fc.get("kind", "mesh") == "mesh" else extra_wire).extend(mesh)
+        kind = fc.get("kind", "mesh")
+        if kind == "panel":
+            mesh, posts = _panel_fence(fc["points"], lambda x, y: ground_z(x, y) + 0.03, fc["height"])  # on the asphalt
+        else:
+            mesh, posts = _fence(fc["points"], ground_z, fc["height"], fc.get("post_every"),
+                                 (None, None) if kind == "mesh" else (2.0, 1.4))
+        (extra_wire if kind == "wire" else extra_mesh).extend(mesh)
         extra_posts += posts
         walls += _barrier(fc["points"], ground_z, fc["height"], 0.1)
     for g in feats.get("gates", []):

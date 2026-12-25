@@ -236,7 +236,9 @@ namioty sędziowskie (`at`, `size`, `turn`; przy linii startu i po drugiej stron
 `"banners"`: banery 3 × 0,9 m z oficjalnym logo toru (`data/logo_kartodrom.png` ze strony kartodrom-gostyn.pl,
 przycięte do owalu) na wskazanym ogrodzeniu (`fence`, `at_m` metrów wzdłuż niego), zwrócone do toru.
 `"paint"`: malunki na padoku – `kind: "grid"` (czworokąt pocięty na pasy: dwa rzędy po 10 pól, co drugie zielone,
-między nimi niebieski pas alei, białe obrysy) i `kind: "line"`; leżą 1 cm nad płytą (`LINES_*_PAINT`).
+między nimi niebieski pas alei, białe obrysy) i `kind: "line"`; leżą 1 cm nad płytą (`LINES_*_PAINT`). Linie `colour: "worn"` i `"faint"` to stara biała farba,
+starta i ledwo widoczna (tekstura `paint_worn` z przezroczystością): `yard_*` na parkingu to pozostałości placu manewrowego
+(pasy, łuki i przekreślone pola), odrysowane ze zdjęcia lotniczego.
 `"buildings"`: obrys (z dachu na ortofotomapie), wysokość, elewacja, `roof` – materiał dachu (np. `roof_red`),
 `sign_edge` – ściana z własną teksturą `<elewacja>_sign` rozciągniętą raz na całą ścianę (krawędź k łączy punkty k i k+1),
 `signs` – `{krawędź: materiał}` dla kolejnych takich ścian; kolizja w `1WALL` (`BLDG_*`). Elewacje: `club` – biały główny
@@ -272,7 +274,9 @@ może mieć `"dash": [kreska, przerwa]` w metrach (miasteczko ruchu drogowego na
 pomarańczowe węże leżące na asfalcie przy torze dla dzieci (gładka krzywa przez punkty, bez kolizji). `"pits"`: `{"paint": <siatka z "paint">,
 "exit": [x, y]}` – stanowiska `AC_PIT_*` na środkach namalowanych pól padoku, kolejno od najbliższego
 wyjazdu, ustawione wzdłuż rzędów przodem do wyjazdu (bez `pits` stoją na polach startowych).
-`"fences"`: ogrodzenia z siatki ze słupkami (kolizja w `1WALL`): cały tor – siatka 2 m (`perimeter`): na północy na
+`"fences"`: ogrodzenia z siatki ze słupkami (kolizja w `1WALL`); `kind: "panel"` to przenośne panele 3,5 × 2 m w ramie z rur, na
+ciemnych stopach (`yard_north`, `yard_south` między placem a parkingiem i północny bok padoku; miejsca stóp ze zdjęcia
+lotniczego, wygląd ze zdjęcia z ziemi): cały tor – siatka 2 m (`perimeter`): na północy na
 skarpie nad nawrotem (słupki widać na zdjęciu 5 cm), na zachodzie grzbietem skarpy między parkingiem a torem
 (najwyższa linia terenu w poprzek niej, w poprzek rampy z parkingu), na południu tuż za bandami z opon, przy
 pierwszym zakręcie prostopadle od drogi, od słupka bramy, narożnik za trybunami i padok, ogrodzony ze wszystkich
