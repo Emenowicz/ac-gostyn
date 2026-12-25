@@ -21,7 +21,8 @@ COLORS = {"grass": (0.18, 0.40, 0.12), "ground": (0.22, 0.36, 0.15)}
 INVISIBLE = {"collider"}  # fully transparent (alpha 0): collision-only objects, shader ksPerPixelAT in ksEditor
 ALPHA_TEXTURES = {"tree": lambda: tree_atlas(), "fence": lambda: textures.fence_mesh(),
                   "fence_wire": lambda: textures.fence_wire(), "road_text": lambda: textures.road_text(),
-                  "brake_text": lambda: textures.brake_text(), "crack": lambda: textures.crack()}  # cut out (alpha test)
+                  "brake_text": lambda: textures.brake_text(), "crack": lambda: textures.crack(),
+                  "long_grass": lambda: textures.long_grass()}  # cut out (alpha test)
 PHOTOS = ("ortho", "ortho_near")  # orthophotos: + mask and detail textures (ksMultilayer in ksEditor)
 MATTE = set(PHOTOS) | {"grass", "ground", "ortho_far"}
 # the wide photo round the terrain (surroundings: distant ground and roofs) - far away, so no mask or detail layers

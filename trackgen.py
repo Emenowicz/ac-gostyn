@@ -6,6 +6,7 @@ import csv
 import json
 import functools
 import math
+import random
 import os
 from collections import defaultdict
 from itertools import combinations
@@ -17,7 +18,7 @@ ROAD_UV_M = 8.0  # asphalt (track and plates): a bigger tile, so its repeats don
 # the stack's top are separate ring bands, so the grooves and rims stay sharp); the rest is flat shaded, and ksEditor
 # then splits a vertex into a copy per face around it (the copies count towards the KN5 65534-vertex limit, see
 # ac_vertex_count; the tyre stacks are split into several objects)
-SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "crack", "brake_text", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
+SMOOTH_MATERIALS = {"road", "yard", "hose", "paint_white", "paint_mint", "paint_yellow", "paint_red", "crack", "brake_text", "long_grass", "chequer", "ortho", "ortho_near", "ortho_far", "grass", "ground",
                     "tyre_red", "tyre_yellow", "tyre_black"}
 GROUND_SINK_M = 0.05  # terrain sits below the drivable surfaces to avoid z-fighting
 EDGE_BLEND_M = 2.0  # beyond the asphalt edge the ground height eases from the track's into a smooth average
@@ -666,6 +667,41 @@ def _trees(trees, ground, planes=4):
     return verts, faces, uvs
 
 
+TUFT_VARIANTS = 4  # sprites side by side in textures.long_grass
+TUFT_STEP_M = 0.3
+TUFT_TALL, TUFT_LOW = (0.16, 0.36), (0.08, 0.15)  # heights [m]: where the mower can't reach / behind the kerbs
+
+
+def _tufts(line, side_offsets, height, green, clear, zfn, seed=0, look=0.0):
+    """Tufts of uncut grass along a polyline, one part each: two crossed double-sided planes. Every TUFT_STEP_M on each
+    side offset (jittered, left positive), only where the place is clear(x, y) and the photo is green(x, y) `look` m
+    further out - right beside tyres and kerbs it shows their blurred colours and shadow."""
+    rng, out = random.Random(seed), []
+    for (ax, ay), (bx, by) in zip(line, line[1:]):
+        d = math.dist((ax, ay), (bx, by))
+        if d < 1e-6:
+            continue
+        nx, ny = -(by - ay) / d, (bx - ax) / d
+        count = int(d / TUFT_STEP_M + rng.random())
+        for off in side_offsets:
+            for _ in range(count):
+                t, o = rng.random(), off + rng.uniform(-0.07, 0.07)
+                x, y = ax + (bx - ax) * t + nx * o, ay + (by - ay) * t + ny * o
+                h, turn, var = rng.uniform(*height), rng.uniform(0, math.pi), rng.randrange(TUFT_VARIANTS)
+                far = look if off > 0 else -look
+                if not clear(x, y) or not green(x + nx * far, y + ny * far):
+                    continue
+                z, half = zfn(x, y) - 0.02, 0.10 + 0.45 * h
+                v, f, uv = [], [], []
+                for a in (turn, turn + math.pi / 2):
+                    dx, dy, k = half * math.cos(a), half * math.sin(a), len(v)
+                    v += [(x - dx, y - dy, z), (x + dx, y + dy, z), (x + dx, y + dy, z + h), (x - dx, y - dy, z + h)]
+                    uv += [((var + p) / TUFT_VARIANTS, q) for p, q in ((0, 0), (1, 0), (1, 1), (0, 1))]
+                    f += [[k, k + 1, k + 2, k + 3], [k + 3, k + 2, k + 1, k]]
+                out.append((v, f, uv))
+    return out
+
+
 # spectator benches (5 cm photo: seats ~0.45 m deep, runs of ~8 m with ~1 m gaps; photos: red planks on dark frames)
 # two rows of them, one behind the other up the bank (project author): row centres this far from the stand line
 BENCH = dict(unit=8.0, gap=1.0, seat=0.43, planks=3, plank_w=0.13, plank_gap=0.03, plank_t=0.04, frame_every=2.0,
@@ -820,7 +856,7 @@ def _gate(a, b, ground, height):
 
 PAINT_LIFT = 0.008  # painted areas on a plate / the asphalt; their outlines a little higher
 FACADE_TILE_M = {"club": 6.0, "annex": 4.0, "booth": 4.2, "shed": 3.0, "garage": 3.0}  # facade textures repeat every this many metres (textures)
-SCENERY_PREFIXES = ("CAR_", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
+SCENERY_PREFIXES = ("LONG_GRASS", "CAR_", "CONES", "TREES", "FENCE", "STANDS", "BLDG_", "BOARD", "LAMPS", "FAR_", "BANNERS", "TENTS")  # vertical / boxy: only degenerate faces count
 FAR_SKIRT_M = 0.6  # skirt hanging from the terrain's edge: no crack where the coarse surroundings meet it
 FAR_TREE_SINK_M = 1.0  # surrounding trees stand this far into the ground (coarse ground cells on slopes)
 FAR_TREE_FULL_M = 300.0  # surrounding trees farther than this from the track: two crossed planes instead of four
@@ -1537,8 +1573,9 @@ def _split(o, keep):
 
 
 def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, surroundings=None, photo_far=None,
-          models=None):
-    """photo / photo_near: ortho.json / ortho_near.json extents (local metres) - the terrain photo and an optional
+          models=None, green=None):
+    """green(x, y): is there grass on the photo? Without it no long grass along the barriers.
+    photo / photo_near: ortho.json / ortho_near.json extents (local metres) - the terrain photo and an optional
     sharper one of the track area, draped on the grass and terrain faces wholly inside it. surroundings: the
     data/surroundings.json land round the terrain (_surroundings), photo_far: ortho_far.json, its photo. models:
     {name: baked mesh} of assets/*.blend (build.load_models) for the buildings with a "model" and the cars."""
@@ -1719,6 +1756,42 @@ def build(cfg, pts, ground=None, features=None, photo=None, photo_near=None, sur
                 walls += _barrier([(p[0] - 0.2, p[1]), (p[0] + 0.2, p[1])], ground_z, ht, 2 * TYRE_R * 0.9)
     for c, parts in stacks.items():  # visual only; split to stay under the KN5 vertex limit
         objects += _chunks(f"TYRES_{c.split('_')[1].upper()}", c, parts)
+    if green and features:  # uncut grass at the foot of the tyre walls and fences and behind the kerbs
+        real = [ln for name, ln in barriers.items() if not name.startswith("auto_")]
+        segs = [(a, b) for ln in real for a, b in zip(ln, ln[1:])]
+        near_track = {}
+        for sx, sy, _, w in samples:
+            near_track.setdefault((int(sx // 8), int(sy // 8)), []).append((sx, sy, w / 2 + 0.15))
+
+        def off_track(x, y):
+            i, j = int(x // 8), int(y // 8)
+            return all((x - sx) ** 2 + (y - sy) ** 2 > r * r for p in (i - 1, i, i + 1) for q in (j - 1, j, j + 1)
+                       for sx, sy, r in near_track.get((p, q), ()))
+
+        def off_tyres(x, y):
+            for (ax, ay), (bx, by) in segs:
+                if min(ax, bx) - 0.4 < x < max(ax, bx) + 0.4 and min(ay, by) - 0.4 < y < max(ay, by) + 0.4:
+                    dx, dy = bx - ax, by - ay
+                    t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy or 1.0)))
+                    if math.hypot(x - ax - t * dx, y - ay - t * dy) < TYRE_R + 0.02:
+                        return False
+            return off_track(x, y) and not any(_in_poly((x, y), poly) for poly in plates)
+        plates = [pl["points"] for pl in features.get("extra_asphalt", [])]
+        tufts = []
+        for k, ln in enumerate(real):
+            tufts += _tufts(ln, (TYRE_R + 0.12, -TYRE_R - 0.12), TUFT_TALL, green, off_tyres, ground_z, k, 0.45)
+        for k, fc in enumerate(features.get("fences", [])):
+            tufts += _tufts([tuple(p) for p in fc["points"]], (0.06, -0.06), TUFT_TALL, green, off_tyres, ground_z, 100 + k)
+        for side in (1, -1):
+            back = [p for p, _ in rows([side * (o + 0.08) for o in behind_out[side]], GRASS_LIFT_M)]
+            for i in range(n):
+                if kerb[side][i] and kerb[side][(i + 1) % n]:
+                    a, b = back[i], back[(i + 1) % n]
+                    ln = [a[:2], b[:2]] if side > 0 else [b[:2], a[:2]]  # outwards = left
+                    tufts += _tufts(ln, (0.01,), TUFT_LOW, green, off_tyres,
+                                    lambda x, y, z=min(a[2], b[2]): z, 1000 + 2 * i + (side > 0), 0.35)
+        if tufts:
+            objects += [{**o, "normal_up": True} for o in _chunks("LONG_GRASS", "long_grass", tufts)]
     if (features or {}).get("trees"):  # scenery only: no digit prefix = no physics; lit from above (normal_up)
         objects.append({**_merge("TREES", "tree", [_trees(features["trees"], ground_z)]), "normal_up": True})
     benches, fences, stand_posts = [], [], []  # the fence posts are galvanised like the rest (FENCE_POSTS)
